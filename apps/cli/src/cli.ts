@@ -11,6 +11,8 @@ import { resolveApproval } from '@teko/ai/approvals';
 import { ajudaTexto } from '@teko/ai/help';
 import { contarConversas, limparConversas, type Alvo } from '@teko/ai/cleanup';
 import { desfazer, previaDesfazer } from '@teko/ai/undo';
+import { definirModo, modoDoProjeto, type Modo } from '@teko/ai/permissao';
+import { previaCheckpoint, ultimoCheckpoint, voltarCheckpoint } from '@teko/ai/checkpoint';
 import { escolher, confirmar } from './select.js';
 import { banner, c, fmtCost, fmtTokens } from './ui.js';
 
@@ -65,6 +67,7 @@ const ALIASES: Record<string, string> = {
   semcache: 'semcache', nocache: 'semcache',
   limpar: 'limpar', apagar: 'limpar',
   desfazer: 'desfazer', undo: 'desfazer',
+  permissao: 'permissao', 'permissão': 'permissao', permissions: 'permissao', modo: 'permissao',
 };
 
 /** Ajuda do terminal + tudo que dá pra fazer no Teko (voz, gestos, mapa), da mesma fonte do mapa. */
@@ -139,7 +142,9 @@ function routeLine(state: State) {
   const first = ready[0]?.label || c.red('nenhum modelo pronto');
   const fixed = state.modelId ? plan.find((m) => m.modelId === state.modelId) : null;
   const fixedNote = fixed && fixed.status !== 'ready' ? c.amber(` (${fixed.reason}; usa o próximo da fila)`) : '';
-  const project = state.projectName ? c.ice(state.projectName) : c.dim('sem projeto');
+  const modo = state.projectId ? modoDoProjeto(state.projectId) : 'perguntar';
+  const selo = modo === 'total' ? `  ${c.red('● modo total')}` : modo === 'automatico' ? `  ${c.amber('modo automático')}` : '';
+  const project = (state.projectName ? c.ice(state.projectName) : c.dim('sem projeto')) + selo;
   return `${c.dim('perfil')} ${c.accent(state.profileId)}  ${c.dim('modelo')} ${state.modelId ? c.accent(state.modelId) + fixedNote : first}  ${c.dim('projeto')} ${project}${state.noCache ? `  ${c.amber('sem cache')}` : ''}`;
 }
 
@@ -286,9 +291,12 @@ async function turn(text: string, state: State, ask: (q: string) => Promise<bool
         if (ev.requiresApproval) {
           const ok = await ask('Permitir?');
           resolveApproval(ev.id, ok);
-        }
+        } else if (ev.auto) note(c.dim(`  (sem perguntar: modo ${ev.modo})`));
         break;
       }
+      case 'checkpoint':
+        note(ev.ok ? c.dim('  checkpoint salvo antes de mexer (/desfazer tudo volta)') : c.amber('  sem checkpoint (pasta sem git); o desfazer por arquivo continua valendo'));
+        break;
       case 'tool_decision':
         if (!ev.approved) note(c.dim('  negado'));
         break;
@@ -380,6 +388,42 @@ async function chat(state: State) {
       if (cmd === 'nova') { state.sessionId = null; console.log(c.dim('  conversa nova\n')); continue; }
       if (cmd === 'uso') { printUsage(); continue; }
       if (cmd === 'limpar') { await limpar(state, arg); continue; }
+      if (cmd === 'permissao') {
+        if (!state.projectId) { console.log(c.dim('  escolha um projeto antes (/projeto)\n')); continue; }
+        const atual = modoDoProjeto(state.projectId);
+        const opcoes: { label: string; value: Modo; hint: string }[] = [
+          { label: 'Perguntar', value: 'perguntar', hint: 'escrita e comandos pedem aprovação' },
+          { label: 'Automático', value: 'automatico', hint: 'edita arquivos do projeto sem perguntar; comandos pedem' },
+          { label: 'Total', value: 'total', hint: 'tudo sem perguntar até fechar o Teko' },
+        ];
+        const pedido = (['perguntar', 'automatico', 'total'] as Modo[]).find((m) => m === arg.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase());
+        const modo = pedido || (await escolher<Modo>('Permissão neste projeto', opcoes, Math.max(0, opcoes.findIndex((o) => o.value === atual))));
+        if (!modo) { console.log(''); continue; }
+        let confirmado = false;
+        if (modo === 'total') {
+          console.log(c.amber('  Modo total: os agentes escrevem arquivos e rodam comandos sem perguntar.'));
+          console.log(c.dim('  Continua valendo: checkpoint antes de mexer, bloqueio de comando destrutivo, segredo e fora do projeto,'));
+          console.log(c.dim('  aprovação pra publicar (git push, npm publish), teto de custo e tempo. Desliga ao fechar o Teko.'));
+          confirmado = await confirmar('Ligar o modo total?', { sim: 'Sim, ligar', nao: 'Não' });
+          if (!confirmado) { console.log(''); continue; }
+        }
+        definirModo(state.projectId, modo, { confirmado });
+        console.log(`  ${routeLine(state)}\n`);
+        continue;
+      }
+      if (cmd === 'desfazer' && /^(tudo|all)$/.test(arg)) {
+        const root = state.projectId ? db.prepare('SELECT path FROM projects WHERE id = ?').get(state.projectId)?.path : null;
+        const ckpt = root ? ultimoCheckpoint({ root, sessionId: state.sessionId }) : null;
+        if (!ckpt) { console.log(c.dim('  nenhum checkpoint nesta conversa\n')); continue; }
+        const lista = previaCheckpoint(ckpt);
+        if (!lista.length) { console.log(c.dim('  nada mudou desde o checkpoint\n')); continue; }
+        for (const l of lista.slice(0, 30)) console.log(c.muted(`  ${l}`));
+        if (lista.length > 30) console.log(c.dim(`  … e mais ${lista.length - 30}`));
+        if (!(await confirmar('Voltar o projeto pro checkpoint?', { sim: 'Sim, voltar', nao: 'Não' }))) { console.log(''); continue; }
+        const r = voltarCheckpoint(ckpt);
+        console.log((r.ok ? c.green : c.amber)(`  ${r.ok ? `voltei ${lista.length} arquivo${lista.length > 1 ? 's' : ''}` : r.output}`) + '\n');
+        continue;
+      }
       if (cmd === 'desfazer') {
         const root = state.projectId ? db.prepare('SELECT path FROM projects WHERE id = ?').get(state.projectId)?.path : null;
         const n = Math.max(1, Number(arg) || 1);

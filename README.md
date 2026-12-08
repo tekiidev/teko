@@ -304,6 +304,18 @@ Com um projeto que tem caminho local, o modelo ganha estas ferramentas (mais `op
 
 É aqui que o Ultron fica preso. Tudo fica restrito ao caminho do projeto: `../` e caminhos externos são bloqueados. Comandos destrutivos óbvios (`rm -rf /`, `sudo`, `mkfs`, `dd if=`) são recusados antes da aprovação. Aprovações expiram em 5 minutos; se você fechar a aba, a execução é cancelada.
 
+### Modos de permissão
+
+Cada projeto escolhe quanto os agentes fazem sem perguntar (`/permissao` no terminal):
+
+| Modo | O que roda sem perguntar |
+| --- | --- |
+| **Perguntar** (padrão) | só leitura e busca |
+| **Automático** | também criar e editar arquivos do projeto |
+| **Total** | tudo, até fechar o Teko (liga só com confirmação) |
+
+Em qualquer modo continuam valendo: checkpoint do projeto no git antes da primeira alteração sem pergunta (`/desfazer tudo` volta; não mexe no seu índice nem nas branches), bloqueio de comando destrutivo, de arquivo de segredo e de caminho fora do projeto, aprovação pra publicar (`git push`, `npm publish`, deploy) e teto por tarefa (`TEKO_TAREFA_MAX_USD`, padrão US$ 2; `TEKO_TAREFA_MAX_MIN`, padrão 30).
+
 ## Maestro: Teko delega pro Claude Code
 
 O Teko não tenta programar melhor que um agente de código: ele **delega**. Com um projeto com caminho local ativo, a ferramenta `delegate_agent` roda o [Claude Code](https://docs.anthropic.com/en/docs/claude-code) sem interface (`claude -p`) dentro do projeto e devolve o resumo, o custo e os arquivos que mudaram.
