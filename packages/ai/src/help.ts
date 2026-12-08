@@ -69,6 +69,8 @@ export const AJUDA: SecaoAjuda[] = [
       { como: '/modelo · /models · /switch', faz: 'escolhe o modelo com ↑ ↓ e Enter' },
       { como: '/perfil · /projeto · /nova · /uso', faz: 'troca perfil, projeto, conversa nova, gasto' },
       { como: '/desfazer [n] · "Teko, desfaz isso"', faz: 'volta o que a IA escreveu nesta conversa (pede aprovação)' },
+      { como: '/desfazer tudo', faz: 'volta o projeto pro checkpoint feito antes dos agentes mexerem sem perguntar' },
+      { como: '/permissao [perguntar|automatico|total]', faz: 'quanto os agentes fazem sem perguntar neste projeto (total pede confirmação e desliga ao fechar o Teko)' },
       { como: 'teko limpar · /limpar', faz: 'apaga conversas (todas, só voz ou só do projeto), pede confirmação' },
       { como: '↑ ↓ · Enter · Esc', faz: 'nas escolhas: move, confirma, cancela' },
       { como: '/semcache · /sair', faz: 'liga/desliga o cache local, sai' },

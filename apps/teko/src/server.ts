@@ -18,6 +18,8 @@ import {
 } from '@teko/ai/db';
 import { usageSummary } from '@teko/ai/usage';
 import { runChat, planRoute, modelHealth, budgetStatus, resolveKey } from '@teko/ai/router';
+import { ConfirmacaoNecessaria, MODOS, definirModo, modoDoProjeto, projetosEmTotal } from '@teko/ai/permissao';
+import { previaCheckpoint, ultimoCheckpoint, voltarCheckpoint } from '@teko/ai/checkpoint';
 import { cacheSettings, cacheStats, clearCache, pruneCache } from '@teko/ai/response-cache';
 import { compressionSettings } from '@teko/ai/compress';
 import { runTurn } from '@teko/ai/chat';
@@ -664,6 +666,35 @@ async function dispatch(req, res) {
       db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
       return json(res, 200, { ok: true });
     }
+  }
+
+  // Algum projeto no modo total? (a ilha acende o LED vermelho)
+  if (resource === 'permissao' && method === 'GET') {
+    const total = projetosEmTotal();
+    return json(res, 200, { total: total.length > 0, projetos: total });
+  }
+
+  if (resource === 'projects' && id && sub === 'permissao') {
+    if (method === 'GET') return json(res, 200, { modo: modoDoProjeto(id), modos: MODOS });
+    if (method === 'POST') {
+      const body = await readJson(req);
+      try {
+        return json(res, 200, { modo: definirModo(id, body.modo, { confirmado: body.confirmado === true }) });
+      } catch (err) {
+        return json(res, err instanceof ConfirmacaoNecessaria ? 409 : 400, { error: err.message });
+      }
+    }
+  }
+
+  // Checkpoint: GET mostra o que voltaria; POST volta a pasta pro último checkpoint.
+  if (resource === 'projects' && id && sub === 'checkpoint') {
+    const project = db.prepare('SELECT path FROM projects WHERE id = ?').get(id);
+    if (!project?.path) return json(res, 404, { error: 'projeto sem pasta' });
+    const sessionId = url.searchParams.get('sessionId');
+    const ckpt = ultimoCheckpoint({ root: project.path, sessionId });
+    if (!ckpt) return json(res, 404, { error: 'nenhum checkpoint' });
+    if (method === 'GET') return json(res, 200, { id: ckpt.id, criadoEm: ckpt.created_at, mudancas: previaCheckpoint(ckpt) });
+    if (method === 'POST') return json(res, 200, voltarCheckpoint(ckpt));
   }
 
   if (resource === 'projects') {

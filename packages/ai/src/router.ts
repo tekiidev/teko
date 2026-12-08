@@ -5,6 +5,8 @@ import { esconderNaConversa, provedorLocal } from './privacy.js';
 import { previaDesfazer } from './undo.js';
 import { tokensSince, windowStart } from './usage.js';
 import { createApproval, resolveApproval } from './approvals.js';
+import { modoDoProjeto, precisaAprovar, tetoDaTarefa } from './permissao.js';
+import { criarCheckpoint } from './checkpoint.js';
 import { getTool, executeTool, previewFor, toolsForModel } from './tools/index.js';
 import { addUsage, computeCost, type Usage } from './pricing.js';
 import { cacheKey, cacheSettings, getCached, putCached } from './response-cache.js';
@@ -324,6 +326,12 @@ export async function* runChat({
   const conversation = messages.map((message) => ({ ...message }));
   const toolLog = [];
 
+  // Modo de permissão do projeto: decide o que roda sem perguntar.
+  const modo = projectPath ? modoDoProjeto(projectId) : 'perguntar';
+  const teto = tetoDaTarefa();
+  const inicioTarefa = Date.now();
+  let checkpointFeito = false;
+
   let modelIndex = 0;
   let rounds = 0;
   let totalUsage: Usage = {};
@@ -473,9 +481,33 @@ export async function* runChat({
       // Desfazer mostra os arquivos de verdade que vão voltar, não só a quantidade.
       const desfazendo = call.name === 'undo_changes' ? previaDesfazer({ sessionId, root: projectPath, n: args?.n || 1 }) : null;
       const preview = desfazendo?.length ? `desfazer:\n${desfazendo.join('\n')}` : previewFor(call.name, args);
-      const approval = tool.requiresApproval
+      // Sem ninguém aprovando, a tarefa tem teto de custo e de tempo.
+      if (modo !== 'perguntar' && (totalCost > teto.maxUsd || Date.now() - inicioTarefa > teto.maxMs)) {
+        yield {
+          type: 'error',
+          message: totalCost > teto.maxUsd
+            ? `Parei: a tarefa passou do teto de US$ ${teto.maxUsd} (TEKO_TAREFA_MAX_USD). Peça pra continuar se quiser.`
+            : `Parei: a tarefa passou de ${Math.round(teto.maxMs / 60000)} min (TEKO_TAREFA_MAX_MIN). Peça pra continuar se quiser.`,
+          text: fullText,
+        };
+        return;
+      }
+
+      const perguntar = precisaAprovar(tool, args, modo);
+      const approval = perguntar
         ? createApproval({ sessionId, tool: call.name, args, preview })
         : null;
+
+      // Primeira alteração sem pergunta nesta tarefa: fotografa o projeto antes (/desfazer tudo volta).
+      if (!perguntar && tool.requiresApproval && !checkpointFeito && projectPath) {
+        checkpointFeito = true;
+        try {
+          const id = criarCheckpoint({ root: projectPath, sessionId });
+          yield { type: 'checkpoint', id, ok: Boolean(id) };
+        } catch (err) {
+          yield { type: 'checkpoint', id: null, ok: false, message: String(err?.message || err) };
+        }
+      }
       const eventId = approval?.id || call.id;
 
       yield {
@@ -486,6 +518,8 @@ export async function* runChat({
         args,
         preview,
         requiresApproval: Boolean(approval),
+        auto: !approval && Boolean(tool.requiresApproval),
+        modo,
       };
 
       if (approval) {
