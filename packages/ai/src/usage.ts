@@ -104,6 +104,7 @@ export function usageSummary({ sessionId = null } = {}) {
     total: sumUsage({}),
   };
   if (sessionId) out.session = sumUsage({ sessionId });
+  out.quick = db.prepare("SELECT count(*) AS requests, coalesce(sum(saved_tokens),0) AS saved FROM usage_events WHERE kind='quick' AND ts >= ?").get(windowStart('week').toISOString());
   out.billing = db.prepare(`SELECT CASE WHEN provider_id LIKE 'cli/%' THEN 'Assinatura · ' || substr(provider_id,5)
     WHEN provider_id = 'ollama' THEN 'Local' WHEN kind = 'cache_hit' THEN 'Cache' ELSE 'API' END AS source,
     count(*) AS requests, sum(input_tokens + output_tokens) AS tokens, sum(cost) AS cost
@@ -171,13 +172,14 @@ export function recordUsage({
   latencyMs = null,
   cost = 0,
   saved = 0,
+  savedTokens = 0,
   kind = 'chat',
 }) {
   db.prepare(
     `INSERT INTO usage_events
        (id, ts, session_id, project_id, model_id, provider_id, input_tokens, output_tokens,
-        cached_input_tokens, cache_write_tokens, latency_ms, cost, saved, kind)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        cached_input_tokens, cache_write_tokens, latency_ms, cost, saved, saved_tokens, kind)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     newId('use'),
     new Date().toISOString(),
@@ -192,6 +194,7 @@ export function recordUsage({
     latencyMs == null ? null : Math.round(latencyMs),
     cost,
     saved,
+    Math.round(savedTokens),
     kind,
   );
 }

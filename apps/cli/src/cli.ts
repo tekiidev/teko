@@ -43,6 +43,7 @@ ${c.accent('Na conversa')}
   /nova               ${c.dim('/new /clear')}                conversa nova
   /limpar             ${c.dim('/apagar')}                    apaga conversas salvas (pede confirmação)
   /desfazer [n]       ${c.dim('/undo')}                      desfaz o que a IA escreveu nesta conversa
+  /rapido <pergunta>        resposta curta sem ferramentas
   /uso                ${c.dim('/usage /cost')}               tokens, custo e economia
   /skills                                        lista as skills
   /semcache           ${c.dim('/nocache')}                   liga/desliga o cache local
@@ -60,6 +61,7 @@ const ALIASES: Record<string, string> = {
   nova: 'nova', new: 'nova', clear: 'nova', reset: 'nova',
   uso: 'uso', usage: 'uso', cost: 'uso', custo: 'uso',
   skills: 'skills',
+  rapido: 'rapido',
   modelos: 'modelos', models: 'modelos',
   modelo: 'modelo', model: 'modelo', switch: 'modelo',
   perfil: 'perfil', profile: 'perfil', perfis: 'perfil', profiles: 'perfil',
@@ -150,6 +152,7 @@ function routeLine(state: State) {
 
 function printUsage() {
   const u = usageSummary();
+  if (u.quick.requests) console.log('  Perguntas rápidas na semana · ' + u.quick.requests + ' · ~' + fmtTokens(u.quick.saved) + ' tokens poupados');
   for (const b of u.billing) console.log('  Semana · ' + b.source + ' · ' + b.requests + ' chamadas · ' + fmtTokens(b.tokens) + ' tokens · ' + fmtCost(b.cost));
   const row = (name, t) =>
     `  ${c.muted(name.padEnd(7))} ${c.white(fmtTokens(t.tokens).padStart(7))} tok  ${c.accent(fmtCost(t.cost).padStart(8))}  ${c.dim('cache')} ${fmtTokens(t.cached)}  ${c.dim('poupado')} ${c.green(fmtCost(t.saved))}  ${c.dim(`${t.requests} chamadas`)}`;
@@ -500,7 +503,7 @@ async function chat(state: State) {
         console.log(`  ${routeLine(state)}\n`);
         continue;
       }
-      if (!getSkill(cmd)) { console.log(c.dim(`  comando desconhecido: /${cmd} (veja /ajuda)\n`)); continue; }
+      if (cmd !== 'rapido' && !getSkill(cmd)) { console.log(c.dim(`  comando desconhecido: /${cmd} (veja /ajuda)\n`)); continue; }
       // Skill: segue pro modelo, o runTurn injeta o conteúdo dela.
     }
 

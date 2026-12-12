@@ -32,3 +32,15 @@ export async function rotear(text:string,signal,registrar) {
   }
   return {perfil:'code', motivo:'tarefa ambígua · fila de código'};
 }
+
+export function perguntaRapida(text:string, automatica:boolean) {
+  const prefixo = /^(?:\/r[aá]pido\b|(?:te[ck]o[,! ]+)?rapidinho\b)[,.:!\s-]*/i;
+  const pedido = text.trim().replace(prefixo,'').trim();
+  if (!pedido) return null;
+  if (pedido !== text.trim()) return pedido;
+  if (!automatica || pedido.length > 140) return null;
+  const t = normalizar(pedido);
+  if (!/^(o que (e|significa|sao)|como (faco|funciona|se faz)|qual (e|a diferenca)|quem (e|foi)|quanto (e|vale))\s/.test(t)) return null;
+  if (/\b(iss[oa]|ist[oa]|aquilo|aqui|ali|antes|acima|ele|ela|dele|dela|desse|dessa|nesse|neste|este|esta|esse|essa|meu|minha|nosso|nossa|projeto|repositorio|arquivo|agora|hoje|ultimo|anterior|execute|edite|rode|abra|implemente)\b|[\n;`]|\?\s+\S/.test(t)) return null;
+  return pedido;
+}
