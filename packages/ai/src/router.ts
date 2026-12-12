@@ -9,11 +9,11 @@ import { tokensSince, windowStart } from './usage.js';
 import { createApproval, resolveApproval } from './approvals.js';
 import { modoDoProjeto, precisaAprovar, tetoDaTarefa } from './permissao.js';
 import { criarCheckpoint } from './checkpoint.js';
-import { getTool, executeTool, previewFor, toolsForModel } from './tools/index.js';
+import { getTool, executeTool, previewFor, toolsForModel, sobDemanda } from './tools/index.js';
 import { addUsage, computeCost, type Usage } from './pricing.js';
 import { cacheKey, cacheSettings, getCached, putCached } from './response-cache.js';
 
-const modelTags = (model): string[] => safeJson(model?.tags, []) || [];
+const modelTags = (model): string[] => Array.isArray(model?.tags) ? model.tags : safeJson(model?.tags, []) || [];
 /** Ferramentas já chamadas nesta conversa (pelos resultados com role tool). */
 const toolsUsed = (conversation) => new Set<string>(conversation.filter((m) => m.role === 'tool' && m.name).map((m) => m.name));
 
@@ -350,6 +350,7 @@ export async function* runChat({
 
   const conversation = messages.map((message) => ({ ...message }));
   const toolLog = [];
+  const carregadas = new Set<string>();
 
   // Modo de permissão do projeto: decide o que roda sem perguntar.
   const modo = projectPath ? modoDoProjeto(projectId) : 'perguntar';
@@ -412,7 +413,8 @@ export async function* runChat({
     };
 
     const startedAt = Date.now();
-    const oferecidas = toolsForModel(activeTools, modelTags(model), toolsUsed(conversation));
+    const permitidas = toolsForModel(activeTools, modelTags(model), toolsUsed(conversation));
+    const oferecidas = sobDemanda(permitidas, carregadas);
     const outcome = yield* attemptModel({
       model,
       provider,
@@ -495,6 +497,14 @@ export async function* runChat({
         return;
       }
 
+      if (call.name === 'load_tools' && oferecidas?.some(t=>t.name === 'load_tools')) {
+        const nomes = Array.isArray(call.args?.names) ? call.args.names : [];
+        const novas = permitidas.filter(t=>nomes.includes(t.name)).map(t=>t.name);
+        for (const nome of novas) carregadas.add(nome);
+        conversation.push({role:'tool',toolCallId:call.id,name:call.name,
+          content:novas.length ? 'Disponíveis agora: ' + novas.join(', ') : 'Nenhuma ferramenta disponível com esses nomes.'});
+        continue;
+      }
       const tool = oferecidas?.some(t => t.name === call.name) && getTool(call.name);
       if (!tool) {
         conversation.push({

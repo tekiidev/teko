@@ -8,7 +8,7 @@ process.env.TEKO_ROOT = process.env.ORQ_DATA_DIR = dir;
 process.env.CLAUDE_BIN = 'fixture';
 const { db, listProfiles, getModel, getProvider } = await import('../src/db.js');
 const { buildSystemPrompt } = await import('../src/context.js');
-const { toolDefs, toolsForModel, tokensDasFerramentas } = await import('../src/tools/index.js');
+const { toolDefs, toolsForModel, sobDemanda, tokensDasFerramentas } = await import('../src/tools/index.js');
 const { toolSchemas } = await import('../src/providers/format.js');
 const { saveSkill, skillIndex } = await import('../src/skills.js');
 const { estimateTokens } = await import('../src/compress.js');
@@ -24,10 +24,11 @@ try {
       if (!model) throw new Error('Modelo ausente: ' + id);
       const kind = getProvider(model.provider_id).kind;
       const defs = toolsForModel(toolDefs(),model.tags);
-      const ferramentas = tokensDasFerramentas(toolSchemas(defs)[kind]);
+      const antes = tokensDasFerramentas(toolSchemas(defs)[kind]);
+      const ferramentas = tokensDasFerramentas(toolSchemas(sobDemanda(defs))[kind]);
       const total = sistema + skills + ferramentas;
       const max = limites.perfis[p.id];
-      rows.push({perfil:p.id,modelo:id,sistema,skills,ferramentas,total,max});
+      rows.push({perfil:p.id,modelo:id,sistema,skills,antes,ferramentas,total,max});
       if (!max || total > max || skills > limites.skills || ferramentas > limites.ferramentas) process.exitCode=1;
     }
   }
