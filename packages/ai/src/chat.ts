@@ -1,3 +1,4 @@
+import { rotear } from './tarefa.js';
 import fs from 'node:fs';
 import { db, newId, nowIso } from './db.js';
 import { recordUsage } from './usage.js';
@@ -70,7 +71,7 @@ export function getOrCreateSession({ sessionId = null, projectId = null, profile
   const session = {
     id: newId('ses'),
     project_id: projectId || null,
-    profile_id: profileId || 'code',
+    profile_id: profileId || 'auto',
     title: title.slice(0, 70) || 'Nova conversa',
     summary: null,
     created_at: nowIso(),
@@ -95,7 +96,7 @@ export async function* runTurn({
   onWarn = (scope, message) => console.error(`[${scope}]`, message),
 }) {
   const session = getOrCreateSession({ sessionId, projectId, profileId: requestedProfile, title: text });
-  const profileId = requestedProfile || session.profile_id || 'code';
+  let profileId = requestedProfile || session.profile_id || 'auto';
 
   const stored = loadSessionHistory(session.id);
   stored.messages.push({ role: 'user', content: text });
@@ -126,6 +127,16 @@ export async function* runTurn({
     return;
   }
 
+  let motivo = '';
+  if (profileId === 'auto') {
+    if (modelId || text.startsWith('/')) profileId = 'code';
+    else {
+      const rota = await rotear(text,signal,r=>usageRow(session.id,session.project_id,r,'classification'));
+      profileId = rota.perfil;
+      motivo = rota.motivo;
+    }
+  }
+  if (motivo) yield {type:'route', profileId, reason:motivo};
   const project = session.project_id ? db.prepare('SELECT * FROM projects WHERE id = ?').get(session.project_id) : null;
   const projectPath = project?.path && fs.existsSync(project.path) ? project.path : null;
   // Todas as ferramentas; as que alteram algo pedem aprovação (no app de voz: falando "sim" ou com pinça).
@@ -184,6 +195,7 @@ export async function* runTurn({
       projectPath,
       projectId: session.project_id,
       preferCli: !modelId,
+      economico: profileId === 'terse',
       chamada,
       confirmarFisicamente,
       sessionId: session.id,
@@ -216,7 +228,7 @@ export async function* runTurn({
       final.usage?.inputTokens || 0,
       final.usage?.outputTokens || 0,
       cost,
-      JSON.stringify({ label: final.label, tools: final.tools || [], cacheHit: Boolean(final.cacheHit) }),
+      JSON.stringify({ reason:motivo, label: final.label, tools: final.tools || [], cacheHit: Boolean(final.cacheHit) }),
       nowIso(),
     );
     usageRow(session.id, session.project_id, { ...final, cost }, final.cacheHit ? 'cache_hit' : 'chat');

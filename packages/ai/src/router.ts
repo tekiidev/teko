@@ -52,6 +52,7 @@ export function budgetStatus(modelId) {
 }
 
 export function buildChain({ profileId = 'code', modelId = null }) {
+  if (profileId === 'auto') profileId = 'code';
   const profile = db.prepare('SELECT * FROM profiles WHERE id = ?').get(profileId);
   let chain = profile ? safeJson(profile.chain, []) : [];
   if (modelId) chain = [modelId, ...chain.filter((id) => id !== modelId)];
@@ -288,6 +289,8 @@ export async function* runChat({
   crossReview = false,
   chamada = null,
   confirmarFisicamente = false,
+  economico = false,
+  tentativas = null,
 }) {
   const cfg = getSetting('router', {});
   const activeTools = tools?.length ? tools : null;
@@ -316,11 +319,15 @@ export async function* runChat({
     }
   }
 
-  const maxAttempts = Number(cfg.maxAttempts || 6);
+  const maxAttempts = Number(tentativas || cfg.maxAttempts || 6);
   const timeoutMs = Number(cfg.requestTimeoutMs || 180000);
   const maxRounds = Math.max(1, Math.min(Number(cfg.maxToolRounds || 8), 20));
 
   const plan = planRoute({ profileId, modelId });
+  if (economico && !modelId) {
+    const preco = (c) => Number(c.priceIn ?? Infinity) + Number(c.priceOut ?? Infinity);
+    plan.sort((a,b) => preco(a)-preco(b));
+  }
   const contas = preferCli ? contasCli(profileId).filter(c => !modelHealth(c.modelId).cooldownUntil && !budgetStatus(c.modelId)) : [];
   const usable = [...contas, ...plan.filter(c => c.status === 'ready' && (!crossReview || getModel(c.modelId)?.provider_id !== 'anthropic')).slice(0, maxAttempts)];
 

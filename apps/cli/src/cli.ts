@@ -272,6 +272,7 @@ async function turn(text: string, state: State, ask: (q: string) => Promise<bool
       case 'meta':
         state.sessionId = ev.sessionId;
         break;
+      case 'route': note(c.dim('  ' + ev.reason)); break;
       case 'redacted':
         note(c.dim(`  🔒 escondi ${ev.count} segredo${ev.count > 1 ? 's' : ''} antes de enviar pra ${ev.providerLabel}`));
         break;
@@ -443,7 +444,7 @@ async function chat(state: State) {
         continue;
       }
       if (cmd === 'perfil') {
-        const perfis = listProfiles();
+        const perfis = [{id:'auto',label:'Automático por tarefa'},...listProfiles()];
         const ids = perfis.map((p) => p.id);
         let id: string | null = arg;
         if (!arg) {
@@ -529,7 +530,7 @@ async function main() {
     sessionId: null,
     projectId: project?.id || null,
     projectName: project?.name || null,
-    profileId: opts.profile || 'code',
+    profileId: opts.profile || 'auto',
     modelId: opts.model ? listModels().find((m) => m.id === opts.model || m.id.endsWith(`/${opts.model}`))?.id || opts.model : null,
     noCache: Boolean(opts.noCache),
   };
