@@ -150,6 +150,7 @@ function routeLine(state: State) {
 
 function printUsage() {
   const u = usageSummary();
+  for (const b of u.billing) console.log('  Semana · ' + b.source + ' · ' + b.requests + ' chamadas · ' + fmtTokens(b.tokens) + ' tokens · ' + fmtCost(b.cost));
   const row = (name, t) =>
     `  ${c.muted(name.padEnd(7))} ${c.white(fmtTokens(t.tokens).padStart(7))} tok  ${c.accent(fmtCost(t.cost).padStart(8))}  ${c.dim('cache')} ${fmtTokens(t.cached)}  ${c.dim('poupado')} ${c.green(fmtCost(t.saved))}  ${c.dim(`${t.requests} chamadas`)}`;
   console.log(['', row('hoje', u.today), row('semana', u.week), row('mês', u.month), row('total', u.total), ''].join('\n'));

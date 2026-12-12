@@ -180,6 +180,8 @@ export async function* runTurn({
       signal,
       tools,
       projectPath,
+      projectId: session.project_id,
+      preferCli: !modelId,
       sessionId: session.id,
       noCache,
     })) {

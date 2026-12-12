@@ -104,6 +104,10 @@ export function usageSummary({ sessionId = null } = {}) {
     total: sumUsage({}),
   };
   if (sessionId) out.session = sumUsage({ sessionId });
+  out.billing = db.prepare(`SELECT CASE WHEN provider_id LIKE 'cli/%' THEN 'Assinatura · ' || substr(provider_id,5)
+    WHEN provider_id = 'ollama' THEN 'Local' WHEN kind = 'cache_hit' THEN 'Cache' ELSE 'API' END AS source,
+    count(*) AS requests, sum(input_tokens + output_tokens) AS tokens, sum(cost) AS cost
+    FROM usage_events WHERE ts >= ? GROUP BY source ORDER BY source`).all(windowStart('week').toISOString());
   out.todayBySource = gastoPorOrigem(windowStart('today'));
 
   out.byModelWeek = db

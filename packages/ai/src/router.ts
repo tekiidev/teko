@@ -1,4 +1,5 @@
 import { db, getModel, getProvider, getSetting, safeJson } from './db.js';
+import { cli, contasCli } from './providers/cli.js';
 import { ADAPTERS } from './providers/index.js';
 import { env } from './config.js';
 import { esconderNaConversa, provedorLocal } from './privacy.js';
@@ -124,7 +125,7 @@ function describeError(err) {
   return err.message ? String(err.message).slice(0, 140) : 'falha no provider';
 }
 
-function markFailure(modelId, err) {
+export function markFailure(modelId, err) {
   const now = Date.now();
   let minutes = 2;
   let reason = 'erro';
@@ -278,6 +279,8 @@ export async function* runChat({
   projectId = null,
   sessionId = null,
   noCache = false,
+  preferCli = false,
+  crossReview = false,
 }) {
   const cfg = getSetting('router', {});
   const activeTools = tools?.length ? tools : null;
@@ -311,7 +314,8 @@ export async function* runChat({
   const maxRounds = Math.max(1, Math.min(Number(cfg.maxToolRounds || 8), 20));
 
   const plan = planRoute({ profileId, modelId });
-  const usable = plan.filter((c) => c.status === 'ready').slice(0, maxAttempts);
+  const contas = preferCli ? contasCli(profileId).filter(c => !modelHealth(c.modelId).cooldownUntil && !budgetStatus(c.modelId)) : [];
+  const usable = [...contas, ...plan.filter(c => c.status === 'ready' && (!crossReview || getModel(c.modelId)?.provider_id !== 'anthropic')).slice(0, maxAttempts)];
 
   if (!usable.length) {
     yield {
@@ -357,9 +361,10 @@ export async function* runChat({
       return;
     }
 
-    const model = getModel(candidate.modelId);
-    const provider = getProvider(model.provider_id);
-    const adapter = ADAPTERS[provider.kind];
+    const conta = contas.includes(candidate as any);
+    const model = conta ? { id: candidate.modelId, label: candidate.label, model: candidate.modelId.slice(4), provider_id: candidate.modelId } : getModel(candidate.modelId);
+    const provider = conta ? { id: model.id, label: model.label, kind: 'cli' } : getProvider(model.provider_id);
+    const adapter = conta ? cli : ADAPTERS[provider.kind];
 
     if (!adapter) {
       markFailure(model.id, new Error(`adapter "${provider.kind}" não implementado`));
@@ -380,19 +385,20 @@ export async function* runChat({
       label: model.label,
       providerId: provider.id,
       providerLabel: provider.label,
-      order: candidate.order,
+      order: modelIndex + 1,
       round: rounds + 1,
       tools: Boolean(activeTools),
     };
 
     const startedAt = Date.now();
+    const oferecidas = toolsForModel(activeTools, modelTags(model), toolsUsed(conversation));
     const outcome = yield* attemptModel({
       model,
       provider,
       adapter,
       conversation,
       system,
-      tools: toolsForModel(activeTools, modelTags(model), toolsUsed(conversation)),
+      tools: oferecidas,
       signal,
       timeoutMs,
       maxTokens,
@@ -466,7 +472,7 @@ export async function* runChat({
         return;
       }
 
-      const tool = getTool(call.name);
+      const tool = oferecidas?.some(t => t.name === call.name) && getTool(call.name);
       if (!tool) {
         conversation.push({
           role: 'tool',
