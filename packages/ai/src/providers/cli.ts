@@ -90,7 +90,9 @@ export async function cli({ model, messages, system, tools, onDelta, signal }) {
   const dir = await mkdtemp(join(tmpdir(), 'teko-cli-'));
   try {
     const codex = model === 'codex';
-    const bin = process.env[codex ? 'CODEX_BIN' : 'GEMINI_BIN'] || model;
+    const bin = codex
+      ? process.env.CODEX_BIN || process.env.TEKO_DESKTOP_CODEX || 'codex'
+      : process.env.GEMINI_BIN || 'gemini';
     if (codex) {
       const login = await executar(bin, ['login', 'status'], dir, '', signal);
       if (!login.ok || !/logged in (using|with) chatgpt/i.test(login.stdout + login.stderr))
