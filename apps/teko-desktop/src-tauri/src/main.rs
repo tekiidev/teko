@@ -60,6 +60,7 @@ async fn voice_local_request(action: String, body: Vec<u8>) -> Result<Vec<u8>, S
     let (path, content_type) = match action.as_str() {
         "opcoes" => ("/api/voice/opcoes", "application/json"),
         "cancelar" => ("/api/voice/cancelar", "application/json"),
+        "inicio" => ("/api/voice/inicio", "audio/wav"),
         "atalho" => ("/api/voice/atalho", "audio/wav"),
         "wake" => ("/api/voice/wake", "audio/wav"),
         "transcribe" => ("/api/voice/transcribe", "audio/wav"),

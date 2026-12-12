@@ -477,11 +477,15 @@ async function handleVoice(req, res, action, method) {
     emCurso.get(id)?.abort();
     return json(res,200,{ok:true});
   }
+  if (action === 'inicio' && method === 'POST') {
+    const wav = await readBody(req, 1024 * 1024);
+    return json(res,200,{ignorar:verificar(wav,false) === 'outra'});
+  }
   if (['transcribe','atalho','wake'].includes(action) && method === 'POST') {
     const wav = await readBody(req, 25 * 1024 * 1024);
     if (wav.length < 1000) return json(res, 400, { error: 'áudio vazio' });
     const wake = action === 'wake';
-    const faixa = action === 'atalho' ? 'livre' : verificar(wav);
+    const faixa = action === 'atalho' ? 'livre' : verificar(wav,!wake);
     if (faixa === 'outra') return json(res,200,{wake:false, text:'', ignorar:true});
     const text = await transcribe(wav,{wake});
     const chamado = wake ? detectWake(text) : null;

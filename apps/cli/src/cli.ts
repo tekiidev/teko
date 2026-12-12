@@ -141,7 +141,7 @@ async function readStdin() {
 function routeLine(state: State) {
   const plan = planRoute({ profileId: state.profileId, modelId: state.modelId });
   const ready = plan.filter((m) => m.status === 'ready');
-  const first = ready[0]?.label || c.red('nenhum modelo pronto');
+  const first = state.profileId === 'auto' ? 'por tarefa' : ready[0]?.label || c.red('nenhum modelo pronto');
   const fixed = state.modelId ? plan.find((m) => m.modelId === state.modelId) : null;
   const fixedNote = fixed && fixed.status !== 'ready' ? c.amber(` (${fixed.reason}; usa o próximo da fila)`) : '';
   const modo = state.projectId ? modoDoProjeto(state.projectId) : 'perguntar';
@@ -353,7 +353,7 @@ async function chat(state: State) {
     const cmd = ALIASES[head];
     let options: string[] = [];
     if (cmd === 'modelo') options = ['auto', ...listModels().map((m) => m.id)];
-    if (cmd === 'perfil') options = listProfiles().map((p) => p.id);
+    if (cmd === 'perfil') options = ['auto', ...listProfiles().map((p) => p.id)];
     if (cmd === 'projeto') options = ['nenhum', ...db.prepare('SELECT slug FROM projects').all().map((p) => p.slug).filter(Boolean)];
     const hits = options.filter((o) => o.startsWith(arg));
     return [hits.map((h) => `/${head} ${h}`), line];

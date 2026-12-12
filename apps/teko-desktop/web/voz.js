@@ -7,7 +7,7 @@
 //      Depois da resposta a conversa continua: ele segue ouvindo sem precisar do "Teko" até
 //      ficar VAD.esperaSeguimento sem ninguém falar (ou você dizer "tchau"/"valeu").
 //   2. Segurar ⌥ Espaço: grava enquanto segura.
-// Depois: transcrever (whisper local) -> Teko responde (perfil Voz) -> falar (say do macOS).
+// Depois da ativação e dos comandos locais, o modo chamada usa áudio do provedor.
 // Tudo passa só pelo servidor local do Teko (npm start) em 127.0.0.1:4780.
 
 import { criarAura } from './aura.js';
@@ -16,6 +16,7 @@ import { comandoLocal, comandoComChamadoParecido } from './comandos.js';
 
 const API = 'http://127.0.0.1:4780/api';
 const ROTAS_VOZ = {
+  inicio: `${API}/voice/inicio`,
   atalho: `${API}/voice/atalho`,
   cancelar: `${API}/voice/cancelar`,
   opcoes: `${API}/voice/opcoes`,
@@ -244,7 +245,7 @@ function fecharMic() {
 
 /** Decide o que fazer com o microfone conforme o modo (e desliga quando não precisa). */
 // Com a escuta ligada o microfone fica aberto (o macOS mostra o ponto laranja), mas o áudio
-// só é usado na vigia ou gravando; enquanto o Teko pensa e fala, os quadros são ignorados.
+// durante a chamada, o microfone também permite interromper a resposta.
 async function ajustarMic() {
   if (micLigado && (modo === 'gravando' || escuta)) {
     if (await abrirMic()) {
@@ -291,6 +292,7 @@ async function mudarOpcao(item) {
     body.locutor = opcoes.locutor === alvo ? 'off' : alvo;
   }
   if (item === 'apagar-vozes') {
+    avisarIlha('teko-apagar',performance.now() > apagarAte);
     if (performance.now() > apagarAte) {
       apagarAte = performance.now()+5000;
       return mostrar('teko','Para apagar todas as vozes, clique de novo em até 5 segundos.',5000);
@@ -356,6 +358,7 @@ function aoQuadro(quadro) {
       comecarGravacao({auto:true,seguimento:true});
       gravacao.pedacos = inicio;
       gravacao.falou = true;
+      gravacao.inicioFala = performance.now();
     }
     return;
   }
@@ -446,7 +449,7 @@ async function conferirTeko(wav) {
     ciclo += 1;
     bipe();
     // Comando de uma palavra ("Teko, brochar") também vai direto, sem esperar mais fala.
-    if (rest && (rest.split(/\s+/).length >= 2 || comandoLocal(rest))) {
+    if (rest && (rest.split(/\s+/).length >= 2 || /^parar[.!?]*$/i.test(rest) || comandoLocal(rest))) {
       // "Teko, qual a capital do Maranhão?" -> já é a pergunta.
       mostrar('você', rest);
       await responder(rest, ciclo, {faixa,falaId});
@@ -490,7 +493,7 @@ function cancelarConversa() {
   modo = 'parado';
   aura.estado = 'parado';
   definirEsc(false);
-  ajustarMic().then(() => mostrar('teko', 'Conversa cancelada. Diga “Teko” quando precisar.', 2500));
+  ajustarMic().then(() => modo !== 'gravando' && mostrar('teko', 'Conversa cancelada. Diga “Teko” quando precisar.', 2500));
 }
 
 function comecarGravacao({ auto, seguimento = false, aoTerminar = null }) {
@@ -512,9 +515,18 @@ function gravarQuadro(quadro, v) {
   if (!g.auto) return; // ⌥ Espaço: termina quando soltar
   const limiar = Math.max(VAD.inicio, piso * 3);
   if (v > limiar) {
+    if (!g.falou) g.inicioFala = performance.now();
     g.falou = true;
     g.silencio = 0;
   } else if (g.falou) g.silencio += 1;
+  // A primeira janela vai só ao verificador local. A checagem final continua no servidor.
+  if (opcoes.chamada && opcoes.locutor === 'todas' && !g.aoTerminar && !g.conferiu &&
+      g.falou && performance.now() - g.inicioFala > 1400) {
+    g.conferiu = true;
+    requisicaoLocal('inicio', paraWav(g.pedacos,taxa), 'audio/wav').then(bytes => {
+      if (gravacao === g && JSON.parse(new TextDecoder().decode(bytes)).ignorar) cancelarGravacao();
+    }).catch(()=>{}); // a verificação obrigatória continua no fim da fala
+  }
   const dur = performance.now() - g.inicio;
   if ((g.falou && g.silencio >= VAD.fimComando) || dur > VAD.maxComando) terminarGravacao();
   else if (!g.falou && dur > (g.seguimento ? VAD.esperaSeguimento : VAD.esperaComando)) {
@@ -639,16 +651,16 @@ async function responder(texto, meu, {faixa, falaId} = {}) {
   definirEsc(true);
   modo = 'ocupado';
   aura.estado = 'pensando';
-  // Em modo ocupado os quadros do microfone são ignorados: ele não ouve a si mesmo.
   try {
     falaAtual = falaId;
     const chamada = Boolean(opcoes.chamada && falaId && window.__TAURI__?.core?.Channel);
-    const resposta = await perguntar(texto, meu, {falaId,chamada});
+    const voz = {falaId,chamada};
+    const resposta = await perguntar(texto, meu, voz);
     if (meu === ciclo) falaAtual = null;
     if (resposta == null || meu !== ciclo) return;
     mostrar('teko', resposta);
     try {
-      if (!chamada) await falar(resposta, meu);
+      if (!voz.recebeuAudio) await falar(resposta, meu);
       if (meu === ciclo) mostrar('teko', resposta, 2500);
     } catch (err) {
       // A resposta veio; só a voz falhou. Deixa o texto na tela e explica o porquê.
@@ -762,7 +774,7 @@ async function perguntarStream(texto, meu, voz) {
     let ev;
     try { ev = JSON.parse(dado); } catch { return; }
     if (ev.type === 'meta') sessionId = ev.sessionId;
-    else if (ev.type === 'audio') ultimoAudio = audioChamada(ev.delta);
+    else if (ev.type === 'audio') { voz.recebeuAudio = true; ultimoAudio = audioChamada(ev.delta); }
     else if (ev.type === 'delta') resposta += ev.text;
     else if (ev.type === 'done' && typeof ev.text === 'string') resposta = ev.text;
     else if (ev.type === 'error') falha = ev.message;
@@ -783,7 +795,7 @@ async function perguntarStream(texto, meu, voz) {
   await fila;
   await ultimoAudio;
   if (meu !== ciclo) return null;
-  if (!resposta && falha) throw new Error(falha);
+  if (falha) throw new Error(falha);
   return resposta;
 }
 
@@ -809,7 +821,7 @@ async function perguntar(texto, meu, voz) {
     if (ev.type === 'done' && typeof ev.text === 'string') resposta = ev.text;
     if (ev.type === 'error') falha = ev.message;
   }
-  if (!resposta && falha) throw new Error(falha);
+  if (falha) throw new Error(falha);
   return resposta;
 }
 
@@ -1169,7 +1181,7 @@ function gestoJuntar(maos, agora) {
     // Cruzadas = T, não é juntar.
     if (Math.abs(Math.cos(anguloMao(maos[0]) - anguloMao(maos[1]))) < 0.6) { juntasDesde = 0; return false; }
   }
-  if (!auraLigada || gestosEmT || agora - desligouEm < 1500) { juntasDesde = 0; return false; }
+  if ((!auraLigada && modo !== 'ocupado' && modo !== 'gravando') || gestosEmT || agora - desligouEm < 1500) { juntasDesde = 0; return false; }
   const d = distanciaMaos(maos, agora);
   if (d == null) { juntasDesde = 0; return false; }
   const desligar = () => {
@@ -1306,7 +1318,7 @@ async function ligarGestosAgora() {
         preview?.classList.toggle('ativa', janelaAberta);
         aura.janelaCamera(janelaAberta);
         // Pinça (polegar encostando no indicador) confirma uma aprovação pendente.
-        if (aprovacao && detectedHands.some((m) => Math.hypot(m[4].x - m[8].x, m[4].y - m[8].y) < 0.045)) {
+        if (aprovacao && detectedHands.length === 1 && detectedHands.some((m) => Math.hypot(m[4].x - m[8].x, m[4].y - m[8].y) < 0.045)) {
           aprovacao.responder(true);
         }
         const agoraGesto = performance.now();

@@ -226,15 +226,17 @@ async function* attemptModel({
   timeoutMs,
   maxTokens,
   voice,
+  onExternalAudio,
 }) {
   const queue = makeQueue();
   const controller = new AbortController();
   const onAbort = () => controller.abort();
+  if (signal?.aborted) onAbort();
   signal?.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => controller.abort(new Error('timeout do provider')), timeoutMs);
 
   // Pra fora do computador, segredos viram marcador antes de sair.
-  const local = provedorLocal(provider);
+  const local = !onExternalAudio && provedorLocal(provider);
   const limpo = local ? { system, mensagens: conversation, n: 0 } : esconderNaConversa(system, conversation);
   if (limpo.n) yield { type: 'redacted', count: limpo.n, providerLabel: provider.label };
 
@@ -341,7 +343,7 @@ export async function* runChat({
   if (!usable.length) {
     yield {
       type: 'error',
-      message:
+      message: chamada ? 'Chamada indisponível. Confira a chave e o orçamento da OpenAI ou desligue o modo chamada.' :
         'Nenhum modelo disponível na fila. Cadastre uma chave, aguarde o cooldown ou aumente o orçamento.',
       candidates: plan,
     };
@@ -353,7 +355,7 @@ export async function* runChat({
   const carregadas = new Set<string>();
 
   // Modo de permissão do projeto: decide o que roda sem perguntar.
-  const modo = projectPath ? modoDoProjeto(projectId) : 'perguntar';
+  // Consulte o modo em cada ação, inclusive se o usuário acabou de desligar o Total.
   const teto = tetoDaTarefa();
   const inicioTarefa = Date.now();
   let checkpointFeito = false;
@@ -365,7 +367,7 @@ export async function* runChat({
   let totalSaved = 0;
   let totalLatencyMs = 0;
   let fullText = '';
-  let last = null;
+  const porModelo = new Map();
 
   while (rounds <= maxRounds) {
     if (signal?.aborted) {
@@ -383,7 +385,7 @@ export async function* runChat({
       return;
     }
 
-    const conta = contas.includes(candidate as any);
+    const conta = contas.some(c => c === candidate);
     const model = chamada ? {id:candidate.modelId, label:candidate.label, model:REALTIME, provider_id:'openai'} : conta ? { id: candidate.modelId, label: candidate.label, model: candidate.modelId.slice(4), provider_id: candidate.modelId } : getModel(candidate.modelId);
     const provider = conta ? { id: model.id, label: model.label, kind: 'cli' } : getProvider(model.provider_id);
     const adapter = chamada?.adapter ?? (conta ? cli : ADAPTERS[provider.kind]);
@@ -423,6 +425,7 @@ export async function* runChat({
       system,
       tools: oferecidas,
       voice: profileId === 'voice',
+      onExternalAudio: Boolean(chamada),
       signal,
       timeoutMs,
       maxTokens,
@@ -449,13 +452,19 @@ export async function* runChat({
     }
 
     clearHealth(model.id);
-    totalLatencyMs += Date.now() - startedAt;
+    const latency = Date.now() - startedAt;
+    totalLatencyMs += latency;
     totalUsage = addUsage(totalUsage, outcome);
     const price = computeCost(model, provider.id, outcome);
     totalCost += outcome.cost ?? price.cost;
     totalSaved += price.saved;
     if (outcome.text) fullText += (fullText ? '\n\n' : '') + outcome.text;
-    last = { model, provider };
+    const anterior = porModelo.get(model.id);
+    porModelo.set(model.id, {
+      modelId:model.id, providerId:provider.id,
+      usage:{...addUsage(anterior?.usage || {},outcome),latencyMs:(anterior?.usage.latencyMs || 0)+latency},
+      cost:(anterior?.cost || 0)+(outcome.cost ?? price.cost), saved:(anterior?.saved || 0)+price.saved,
+    });
 
     const calls = outcome.toolCalls || [];
     if (!calls.length) {
@@ -477,6 +486,7 @@ export async function* runChat({
         label: model.label,
         usage: { ...totalUsage, latencyMs: totalLatencyMs },
         cost: totalCost,
+        byModel: [...porModelo.values()],
         saved: totalSaved,
         text: fullText,
         tools: toolLog,
@@ -516,6 +526,7 @@ export async function* runChat({
         continue;
       }
 
+      const modo = projectPath ? modoDoProjeto(projectId) : 'perguntar';
       const args = call.args && typeof call.args === 'object' ? call.args : {};
       // Desfazer mostra os arquivos de verdade que vão voltar, não só a quantidade.
       const desfazendo = call.name === 'undo_changes' ? previaDesfazer({ sessionId, root: projectPath, n: args?.n || 1 }) : null;
@@ -576,7 +587,7 @@ export async function* runChat({
 
       if (signal?.aborted) { yield {type:'aborted'}; return; }
       yield { type: 'tool_running', id: eventId, callId: call.id, name: call.name };
-      const result: any = await executeTool(call.name, args, { root: projectPath, projectId, sessionId });
+      const result: any = await executeTool(call.name, args, { root: projectPath, projectId, sessionId, signal });
       const output = String(result.output || '');
       const forModel = output.slice(0, 12000);
 

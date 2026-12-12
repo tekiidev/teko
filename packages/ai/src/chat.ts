@@ -6,7 +6,7 @@ import { runChat } from './router.js';
 import { estimateTokens, historyTokens, compactHistory, compressionSettings, loadSessionHistory, withSummary } from './compress.js';
 import { buildSystemPrompt, buildTurnContext, withTurnContext } from './context.js';
 import { parseSkillCommand } from './skills.js';
-import { toolDefs, tokensDasFerramentas } from './tools/index.js';
+import { toolDefs, tokensDasFerramentas, sobDemanda } from './tools/index.js';
 import { ensureIndex, searchForPrompt } from './search-index.js';
 
 /**
@@ -194,7 +194,7 @@ export async function* runTurn({
   const poupados = rapida ? Math.max(0,
     historyTokens(withSummary(stored.summary,stored.messages)) - historyTokens(modelHistory)
     + estimateTokens(buildSystemPrompt({profileId:requestedProfile === 'auto' ? 'code' : requestedProfile || 'code'}))
-    - estimateTokens(system) + (disponiveis ? tokensDasFerramentas(disponiveis) : 0)) : 0;
+    - estimateTokens(system) + (disponiveis ? tokensDasFerramentas(sobDemanda(disponiveis)) : 0)) : 0;
   let acc = '';
   let final = null;
   let lastModel = null;
@@ -246,8 +246,10 @@ export async function* runTurn({
       JSON.stringify({ reason:motivo, label: final.label, tools: final.tools || [], cacheHit: Boolean(final.cacheHit) }),
       nowIso(),
     );
-    usageRow(session.id, session.project_id, { ...final, cost, savedTokens:poupados },
-      rapida ? 'quick' : final.cacheHit ? 'cache_hit' : 'chat');
+    for (const result of final.byModel || [final]) {
+      usageRow(session.id, session.project_id, { ...result, savedTokens:poupados },
+        rapida ? (final.cacheHit ? 'quick_cache' : 'quick') : final.cacheHit ? 'cache_hit' : 'chat');
+    }
     db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(nowIso(), session.id);
     yield { type: 'end', ok: true, usage: final.usage, cost, modelId: final.modelId, cacheHit: Boolean(final.cacheHit) };
   } else {

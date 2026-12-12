@@ -189,6 +189,13 @@ listen('aura-visivel', ({ payload }) => {
 for (const id of ['chamada','locutor','apagar-vozes']) {
   document.getElementById(id).onclick = () => emit('opcao-voz', id === 'locutor' ? 'ciclo' : id);
 }
+let resetApagar;
+listen('teko-apagar', ({payload}) => {
+  const b = document.getElementById('apagar-vozes');
+  clearTimeout(resetApagar);
+  b.textContent = payload ? 'Confirmar?' : 'Apagar vozes';
+  resetApagar = setTimeout(()=>{ b.textContent = 'Apagar vozes'; },5000);
+});
 listen('teko-opcoes', ({payload}) => {
   document.getElementById('chamada').setAttribute('aria-pressed', String(payload.chamada));
   const b = document.getElementById('locutor');
