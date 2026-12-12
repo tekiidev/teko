@@ -35,11 +35,11 @@ Feito no Maranhão por **Felipe Oliveira** ([@tekiidev](https://github.com/tekii
 
 - 🔀 **Roteamento entre 11 provedores de LLM**: Anthropic, OpenAI, Google, DeepSeek, Qwen, Zhipu, Moonshot, xAI, Groq, OpenRouter e Ollama, com fila por tipo de tarefa (código, arquitetura, revisão, bug, voz, econômico)
 - 🔁 **Fallback com cooldown por tipo de erro**: 429, cota, chave inválida, 5xx e timeout tiram o modelo da fila pelo tempo certo e o próximo assume na mesma resposta
-- 💸 **Engenharia de custo**: prompt caching, cache local de respostas, compressão do histórico, orçamento por modelo e orçamento de ferramentas (cerca de 32% menos tokens de definição de ferramentas no modelo local)
+- 💸 **Engenharia de custo**: prompt caching, cache local de respostas, compressão do histórico, orçamento por modelo e carregamento de ferramentas sob demanda
 - 🤝 **Multi-agente com revisão cruzada**: o Claude Code implementa e um modelo de outra empresa revisa o diff antes de entregar, com teto de custo por tarefa
 - 🧠 **Memória e RAG local**: índice FTS5 (BM25) sobre código, docs, decisões e bugs; o mesmo contexto vai pra Claude Code, Codex e Antigravity via **MCP**
 - 🛡️ **Segurança na prática**: escrita e comandos só com aprovação, ferramentas presas à pasta do projeto, segredos mascarados antes de sair do Mac, desfazer alterações, servidor só local com bloqueio de CSRF
-- 🎙️ **App desktop em Rust (Tauri 2)**: wake word e transcrição locais (whisper.cpp), voz clonada local em MLX, ilha no notch, comandos sem IA e detecção de estalo de dedos por análise de sinal
+- 🎙️ **App desktop em Rust (Tauri 2)**: wake word e transcrição locais (whisper.cpp), chamada com áudio do provedor ou voz clonada local em MLX, ilha no notch, comandos sem IA e detecção de estalo de dedos por análise de sinal
 - ✋ **Gestos por câmera (MediaPipe)**: abrir o mapa, mover e redimensionar a aura, aprovar com pinça, navegar com o dedo
 
 **Em números:** monorepo TypeScript + Rust, 100+ testes automatizados (`node:test`), CI em Node 22 e 24 a cada PR, todo o trabalho em issues e PRs revisados.
@@ -186,13 +186,33 @@ npm start                       # o servidor do Teko precisa estar rodando
 npm run voz                     # abre o app (ícone na barra de menu)
 ```
 
-- Transcrição local com whisper.cpp
-- Voz: a sua, clonada localmente (abaixo); sem ela, a resposta aparece só em texto
-- Escuta do "Teko" liga/desliga no menu da barra ("Ativar falando \"Teko\""); desligada, o microfone só abre enquanto você segura o atalho
-- Com a escuta ligada o microfone fica aberto (o macOS mostra o ponto laranja). O áudio é processado no próprio Mac: um detector de volume recorta trechos curtos e o whisper local confere se começam com "Teko". Depois da ativação, só o texto transcrito da pergunta vai pro modelo de IA da fila (Gemini, Claude etc.)
-- Só vale como primeira palavra ("ei/oi Teko" também); enquanto o Teko fala, ele não se escuta
-- Respostas pelo perfil **Voz**: curtas e faladas, sem markdown
-- Na primeira vez, o macOS pede permissão de microfone
+### Modo chamada
+
+O modo chamada começa ligado. Desmarque **Modo chamada** no menu ou na ilha para usar a fila de texto e a síntese local. O servidor guarda essa preferência. O modo chamada exige uma chave OpenAI com acesso ao [Realtime](https://developers.openai.com/api/docs/models/gpt-realtime-2.1). O uso de áudio é cobrado pela API.
+
+A vigia roda no Mac. Quando “Teko” e a pergunta vêm juntos, só a pergunta transcrita segue para o provedor. Nas falas iniciadas após a ativação, o app espera o fim da fala e confere o locutor e os comandos locais antes de encaminhar o áudio. A resposta toca conforme chega. Cada fala abre uma conexão que termina após a resposta e as aprovações. O Teko preserva o contexto da conversa localmente e envia os turnos recentes ao provedor.
+
+- Fale por cima para interromper. Esc, “Teko, parar” ou juntar as mãos encerram a conversa.
+- Forme um T para falar. Descole as mãos para abrir o mapa.
+- Comandos locais e perguntas de aprovação usam a voz do sistema durante a chamada. A voz clonada fica no modo normal.
+- Para comparar, execute `npm run voz:medir` e `npm run voz:medir -- --chamada` no mesmo Mac e na mesma rede. O teste usa a voz sintética do macOS, Whisper, um banco temporário e chamadas reais de API. Mede da entrega do WAV pronto ao primeiro áudio disponível, sem a espera do detector de silêncio e sem a saída de som. Com `GOOGLE_API_KEY`, use também `npm run voz:medir -- --gemini` para testar o [Gemini Live](https://ai.google.dev/gemini-api/docs/live). Esse último é um teste isolado de áudio.
+
+### Vozes cadastradas
+
+A verificação começa desligada. Cada pessoa precisa consentir no terminal. Instale o FFmpeg com `brew install ffmpeg`, rode `npm run voz:cadastrar` e siga as três frases. Repita com um segundo microfone. Para listar os índices, use `ffmpeg -f avfoundation -list_devices true -i ""`. Para rouquidão, rode `npm run voz:cadastrar -- --rapido` com o mesmo nome. As três amostras extras valem por 72 horas.
+
+Antes de ligar, compare amostras consentidas no Mac. Use uma gravação de referência e outras frases para testar. Repita os argumentos para incluir várias amostras de cada grupo.
+
+```bash
+npm run voz:comparar -- base.wav dono=normal.wav rouco=rouco.wav outra=outra.wav
+```
+
+O teste compara CAMPPlus (padrão) e WeSpeaker, baixados com verificação SHA-256. Os áudios de teste permanecem sob seu controle. Os limiares iniciais de similaridade são `TEKO_VOZ_BAIXO=0.35` e `TEKO_VOZ_ALTO=0.55`. Calibre com os microfones reais.
+
+- Em **Só vozes cadastradas**, a melhor correspondência decide. Abaixo do limite baixo o Teko ignora. Na dúvida, ações que alteram o projeto, executam comandos ou abrem aplicativos pedem pinça, estalo ou clique na ilha, mesmo no modo Total. Acima do limite alto valem as permissões normais.
+- Em **Verificar só ações de risco**, qualquer pessoa pode fazer perguntas. Ações de risco de uma voz desconhecida exigem confirmação física.
+- ⌥ Espaço e o painel funcionam sem verificação. Uma gravação ou um clone pode enganar o reconhecimento. Preserve as aprovações de ações sensíveis.
+- Até oito exemplos recentes complementam os originais. Só uma correspondência forte com os originais autoriza aprendizado. Os vetores ficam criptografados em `data/locutores`, com chave restrita ao usuário na mesma pasta. Quem acessa os dois arquivos pode decifrá-los. **Apagar vozes** exige dois cliques em até cinco segundos e remove cadastro e chave. O Teko não salva áudio de cadastro.
 
 ### Voz clonada (local)
 
@@ -318,13 +338,23 @@ Em qualquer modo continuam valendo: checkpoint do projeto no git antes da primei
 
 Com o Total ligado em qualquer projeto, dá pra ver e desligar de três lugares: selo vermelho no topo do painel, LED vermelho na ilha do notch (com botão de desligar ao passar o mouse) e o primeiro item do menu da barra. Desligar volta cada projeto pro modo salvo (`POST /api/permissao/desligar`).
 
+### Escolha do modelo e custo
+
+O perfil **Automático por tarefa** escolhe por palavras-chave e, na dúvida, pede uma classificação curta à fila econômica. Veja o motivo na resposta. Use `/perfil auto` para voltar ao automático. `/rapido pergunta` ou “Teko, rapidinho” usa apenas a pergunta e até 360 caracteres do resumo existente. Sem ferramentas, o texto segue por ordem de preço de entrada mais saída da fila econômica. Um modelo fixado e a voz da chamada têm precedência.
+
+- Para código, bugs e revisão, o Teko tenta [Codex CLI](https://developers.openai.com/codex/noninteractive/) com login ChatGPT antes da API. Use `CODEX_BIN` se o executável estiver fora do PATH. `TEKO_CLI=0` remove as CLIs dessa fila.
+- `TEKO_CLI=codex,gemini` também tenta o binário `gemini` com uma conta compatível já configurada. O [Google encerrou o acesso pessoal pelo Gemini CLI](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals). Só habilite essa opção se a conta tiver acesso organizacional. Essa origem é declarada pela configuração.
+- O [Claude Code](https://code.claude.com/docs/en/legal-and-compliance) continua em `delegate_agent`. O Teko consulta o status do binário oficial para separar assinatura de API. Faça login nas próprias CLIs. O Teko não lê cookies nem copia credenciais de sessão. A cota e cobranças adicionais dependem do plano. `/uso` mostra origens na semana e a economia estimada das perguntas rápidas.
+- Leitura e busca chegam ao modelo de imediato. `load_tools` carrega os esquemas de outras ferramentas autorizadas para o turno. As permissões continuam valendo quando a ação é executada.
+- `npm run check:contexto` mede os perfis do catálogo em banco temporário, com uma skill de exemplo e o catálogo de ferramentas disponível. A estimativa usa quatro caracteres por token. A CI verifica os limites de `packages/ai/contexto.json`. Explique qualquer aumento no PR.
+
 ## Maestro: Teko delega pro Claude Code
 
 O Teko não tenta programar melhor que um agente de código: ele **delega**. Com um projeto com caminho local ativo, a ferramenta `delegate_agent` roda o [Claude Code](https://docs.anthropic.com/en/docs/claude-code) sem interface (`claude -p`) dentro do projeto e devolve o resumo, o custo e os arquivos que mudaram.
 
 **Dupla com revisão cruzada:** depois que o Claude Code implementa, uma IA de **outra empresa** (GPT-5.5, ou Gemini Pro de reserva) revisa o diff. Se ela apontar problema médio ou grave, o Claude Code corrige uma vez. O relatório traz o que mudou, o que o revisor pegou e o custo de cada agente (que também vai pra aba Uso). Num teste, implementar uma função custou US$ 0,36 no Claude Code e US$ 0,002 na revisão. `TEKO_AGENT_REVIEW=0` desliga a revisão; `TEKO_REVIEWER` escolhe o revisor.
 
-- Sempre pede aprovação antes (no painel e no terminal)
+- A delegação segue o modo de permissão do projeto. Perguntar e Automático exigem confirmação para delegar.
 - O Claude Code só edita arquivos (`--permission-mode acceptEdits`), não roda comandos por conta própria e não commita
 - Limite por tarefa: `TEKO_AGENT_MAX_USD` (padrão US$ 2) e `TEKO_AGENT_TIMEOUT_MS` (padrão 15 min)
 - Precisa do Claude Code instalado (`claude` no PATH ou `CLAUDE_BIN`)

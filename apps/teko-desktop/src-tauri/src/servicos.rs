@@ -69,6 +69,9 @@ pub fn iniciar(servicos: &Servicos) {
         let tsx = raiz.join("node_modules/tsx/dist/cli.mjs");
         if tsx.exists() {
             let mut cmd = Command::new(node());
+            if let Some(bin) = option_env!("TEKO_CODEX").filter(|s| Path::new(s).is_file()) {
+                cmd.env("TEKO_DESKTOP_CODEX", bin);
+            }
             cmd.arg(tsx).arg("src/server.ts").current_dir(raiz.join("apps/teko"));
             subir("teko.log", cmd, servicos);
         } else {

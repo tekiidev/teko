@@ -1,11 +1,12 @@
+import { rotear, perguntaRapida } from './tarefa.js';
 import fs from 'node:fs';
 import { db, newId, nowIso } from './db.js';
 import { recordUsage } from './usage.js';
 import { runChat } from './router.js';
-import { compactHistory, compressionSettings, loadSessionHistory, withSummary } from './compress.js';
+import { estimateTokens, historyTokens, compactHistory, compressionSettings, loadSessionHistory, withSummary } from './compress.js';
 import { buildSystemPrompt, buildTurnContext, withTurnContext } from './context.js';
 import { parseSkillCommand } from './skills.js';
-import { toolDefs } from './tools/index.js';
+import { toolDefs, tokensDasFerramentas, sobDemanda } from './tools/index.js';
 import { ensureIndex, searchForPrompt } from './search-index.js';
 
 /**
@@ -37,6 +38,7 @@ function usageRow(sessionId, projectId, r, kind) {
     latencyMs: r.usage?.latencyMs ?? null,
     cost: r.cost || 0,
     saved: r.saved || 0,
+    savedTokens: r.savedTokens || 0,
     kind,
   });
 }
@@ -70,7 +72,7 @@ export function getOrCreateSession({ sessionId = null, projectId = null, profile
   const session = {
     id: newId('ses'),
     project_id: projectId || null,
-    profile_id: profileId || 'code',
+    profile_id: profileId || 'auto',
     title: title.slice(0, 70) || 'Nova conversa',
     summary: null,
     created_at: nowIso(),
@@ -90,10 +92,12 @@ export async function* runTurn({
   modelId = null,
   noCache = false,
   signal = null,
+  chamada = null,
+  confirmarFisicamente = false,
   onWarn = (scope, message) => console.error(`[${scope}]`, message),
 }) {
   const session = getOrCreateSession({ sessionId, projectId, profileId: requestedProfile, title: text });
-  const profileId = requestedProfile || session.profile_id || 'code';
+  let profileId = requestedProfile || session.profile_id || 'auto';
 
   const stored = loadSessionHistory(session.id);
   stored.messages.push({ role: 'user', content: text });
@@ -124,15 +128,30 @@ export async function* runTurn({
     return;
   }
 
+  let motivo = '';
+  const rapida = perguntaRapida(text, profileId === 'auto' && !modelId);
+  if (rapida) {
+    profileId = chamada ? 'voice' : 'terse';
+    motivo = chamada ? 'pergunta rápida · voz da chamada' : 'pergunta rápida · contexto mínimo';
+  } else if (profileId === 'auto') {
+    if (modelId || text.startsWith('/')) profileId = 'code';
+    else {
+      const rota = await rotear(text,signal,r=>usageRow(session.id,session.project_id,r,'classification'));
+      profileId = rota.perfil;
+      motivo = rota.motivo;
+    }
+  }
+  if (motivo) yield {type:'route', profileId, reason:motivo};
   const project = session.project_id ? db.prepare('SELECT * FROM projects WHERE id = ?').get(session.project_id) : null;
   const projectPath = project?.path && fs.existsSync(project.path) ? project.path : null;
   // Todas as ferramentas; as que alteram algo pedem aprovação (no app de voz: falando "sim" ou com pinça).
   // Sem projeto, só as ferramentas do sistema (abrir app), e só quando fazem sentido:
   // oferecer ferramentas desliga o cache de respostas.
-  const tools = projectPath ? toolDefs() : wantsSystemTools(text, profileId) ? toolDefs({ systemOnly: true }) : null;
+  const disponiveis = projectPath ? toolDefs() : wantsSystemTools(text, profileId) ? toolDefs({ systemOnly: true }) : null;
 
+  const tools = rapida ? null : disponiveis;
   let retrieved = '';
-  if (project?.id) {
+  if (project?.id && !rapida) {
     try {
       ensureIndex(project.id);
       retrieved = searchForPrompt(project.id, text, { limit: 4, maxChars: 3500 });
@@ -143,7 +162,11 @@ export async function* runTurn({
 
   // Conversa longa: as mensagens antigas viram resumo (modelo barato) e ficam salvas na sessão.
   const compressCfg = compressionSettings();
-  const compacted = await compactHistory({
+  const compacted = rapida ? {
+    compressed:null,
+    summary:stored.summary?.slice(0,360) || '',
+    messages:[{role:'user',content:rapida}],
+  } : await compactHistory({
     sessionId: session.id,
     summary: stored.summary,
     messages: stored.messages,
@@ -157,16 +180,21 @@ export async function* runTurn({
   }
   const history = withSummary(compacted.summary, compacted.messages);
 
-  const system = buildSystemPrompt({ projectId: session.project_id, profileId });
+  const curto = 'Responda em português do Brasil, em até três frases, sem formatação.';
+  const system = rapida ? curto : buildSystemPrompt({ projectId: session.project_id, profileId });
   // Contexto volátil entra só na última mensagem: o system fica idêntico entre mensagens
   // e o prefixo (ferramentas + system) é reaproveitado do cache do provider.
   // `/nome` no começo ativa a skill só nesta mensagem (sem chamada extra ao modelo).
-  const command = parseSkillCommand(text);
-  const turnContext = buildTurnContext({ retrieved, skill: command?.skill || null });
+  const command = rapida ? null : parseSkillCommand(text);
+  const turnContext = rapida ? '' : buildTurnContext({ retrieved, skill: command?.skill || null });
   const modelHistory = history.map((message, index) =>
     index === history.length - 1 ? { ...message, content: withTurnContext(message.content, turnContext) } : message,
   );
 
+  const poupados = rapida ? Math.max(0,
+    historyTokens(withSummary(stored.summary,stored.messages)) - historyTokens(modelHistory)
+    + estimateTokens(buildSystemPrompt({profileId:requestedProfile === 'auto' ? 'code' : requestedProfile || 'code'}))
+    - estimateTokens(system) + (disponiveis ? tokensDasFerramentas(sobDemanda(disponiveis)) : 0)) : 0;
   let acc = '';
   let final = null;
   let lastModel = null;
@@ -180,6 +208,11 @@ export async function* runTurn({
       signal,
       tools,
       projectPath,
+      projectId: session.project_id,
+      preferCli: !modelId,
+      economico: profileId === 'terse',
+      chamada,
+      confirmarFisicamente,
       sessionId: session.id,
       noCache,
     })) {
@@ -193,7 +226,7 @@ export async function* runTurn({
     }
   } catch (err) {
     yield { type: 'error', message: String(err.message || err) };
-  }
+  } finally { chamada?.close(); }
 
   if (final) {
     const cost = final.cost || 0;
@@ -210,10 +243,13 @@ export async function* runTurn({
       final.usage?.inputTokens || 0,
       final.usage?.outputTokens || 0,
       cost,
-      JSON.stringify({ label: final.label, tools: final.tools || [], cacheHit: Boolean(final.cacheHit) }),
+      JSON.stringify({ reason:motivo, label: final.label, tools: final.tools || [], cacheHit: Boolean(final.cacheHit) }),
       nowIso(),
     );
-    usageRow(session.id, session.project_id, { ...final, cost }, final.cacheHit ? 'cache_hit' : 'chat');
+    for (const result of final.byModel || [final]) {
+      usageRow(session.id, session.project_id, { ...result, savedTokens:poupados },
+        rapida ? (final.cacheHit ? 'quick_cache' : 'quick') : final.cacheHit ? 'cache_hit' : 'chat');
+    }
     db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(nowIso(), session.id);
     yield { type: 'end', ok: true, usage: final.usage, cost, modelId: final.modelId, cacheHit: Boolean(final.cacheHit) };
   } else {

@@ -258,3 +258,23 @@ export async function executeTool(name, args, ctx) {
     return { ok: false, output: String(err.message || err) };
   }
 }
+
+const imediatas = new Set(['read_file','list_files','grep','search_project']);
+const catalogo = {
+  write_file:'criar ou sobrescrever', edit_file:'substituir trecho', run_command:'rodar comando',
+  delegate_agent:'delegar implementação com revisão', open_app:'abrir aplicativo',
+  undo_changes:'desfazer mudanças', use_skill:'obter skill',
+};
+
+/** Só descreve ferramentas que este turno e modelo já têm permissão de solicitar. */
+export function sobDemanda(defs:any[] | null, carregadas = new Set<string>()) {
+  if (!defs || defs.length < 2) return defs;
+  const ativas = defs.filter(d=>imediatas.has(d.name) || carregadas.has(d.name));
+  const faltam = defs.filter(d=>!ativas.includes(d));
+  if (faltam.length) ativas.push({
+    name:'load_tools',
+    description:'Carregue antes de usar:\n' + faltam.map(d=>d.name+' — '+catalogo[d.name]).join('\n'),
+    parameters:{type:'object',properties:{names:{type:'array',items:{type:'string'}}},required:['names']},
+  });
+  return ativas;
+}

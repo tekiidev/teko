@@ -17,5 +17,12 @@
     "voice:setup": "tsx scripts/voice-setup.ts",
     "voz:referencia": "tsx scripts/voice-ref.ts",
     "voz:clone": "tsx scripts/voice-clone.ts"
+  },
+  "dependencies": {
+    "sherpa-onnx-node": "^2.0.4",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
   }
 }

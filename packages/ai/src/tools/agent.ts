@@ -1,3 +1,5 @@
+import { esconderSegredos } from '../privacy.js';
+import { assinaturaClaude, limiteCli } from '../providers/cli.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -57,20 +59,28 @@ export function parseAgentOutput(stdout: string) {
 }
 
 /** Roda o Claude Code uma vez na pasta e devolve resultado, custo e arquivos que mudaram. */
-export async function runClaude(task: string, root: string) {
+export async function runClaude(task: string, root: string, signal?:AbortSignal, assinatura=false) {
   const bin = findClaude();
   if (!bin) return { ok: false, result: 'Claude Code não encontrado (instale ou defina CLAUDE_BIN)', costUsd: 0, turns: 0, changed: [], timeout: false };
   const antes = await changedFiles(root);
   const argv = [
-    '-p', task,
+    '-p',
     '--output-format', 'json',
     '--permission-mode', 'acceptEdits',
+    '--tools', 'Read,Glob,Grep,Edit,Write', '--strict-mcp-config',
     '--max-budget-usd', String(MAX_BUDGET_USD),
     '--append-system-prompt',
     'Você foi chamado pelo Teko (orquestrador). Faça só o que a tarefa pede, sem commitar. No fim, resuma em português o que mudou e por quê, em poucas linhas.',
   ];
   const r: any = await new Promise((resolve) => {
-    const filho = spawn(bin, argv, { cwd: root, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const env = {...process.env};
+    if (assinatura) {
+      delete env.ANTHROPIC_API_KEY;
+      delete env.ANTHROPIC_AUTH_TOKEN;
+    }
+    const filho = spawn(bin, argv, { cwd: root, signal:signal || undefined, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    filho.stdin.on('error',()=>{});
+    filho.stdin.end(esconderSegredos(task).texto);
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => filho.kill('SIGTERM'), TIMEOUT_MS);
@@ -91,11 +101,14 @@ export async function runClaude(task: string, root: string) {
   };
 }
 
-function registrarCusto(custo: number, ctx) {
-  if (!custo) return;
-  import('../usage.js').then(({ recordUsage }) =>
-    recordUsage({ projectId: ctx?.projectId || null, modelId: 'anthropic/claude-code', providerId: 'anthropic', cost: custo, kind: 'agent' }),
-  ).catch(() => {});
+async function registrarCusto(r, ctx, assinatura: boolean) {
+  const { recordUsage } = await import('../usage.js');
+  if (!r.ok && limiteCli(r.result)) {
+    const { markFailure } = await import('../router.js');
+    markFailure('cli/claude', {status: 429, message: 'limite de uso do Claude Code'});
+  }
+  recordUsage({ projectId: ctx.projectId, sessionId: ctx.sessionId, modelId: 'anthropic/claude-code',
+    providerId: assinatura ? 'cli/claude' : 'anthropic', cost: assinatura ? 0 : r.costUsd, kind: 'agent' });
 }
 
 /**
@@ -107,8 +120,12 @@ export async function delegateAgent(args: any = {}, ctx) {
   if (!task) throw new Error('informe a tarefa');
   if (!ctx?.root) return { ok: false, output: 'sem projeto ativo: escolha um projeto com caminho local' };
 
-  const impl = await runClaude(task, ctx.root);
-  registrarCusto(impl.costUsd, ctx);
+  const { modelHealth } = await import('../router.js');
+  if (modelHealth('cli/claude').cooldownUntil) return {ok: false, output: 'Claude Code em pausa por limite de uso. Continue com as ferramentas do projeto.'};
+  const bin = findClaude();
+  const assinatura = bin && await assinaturaClaude(bin);
+  const impl = await runClaude(task, ctx.root, ctx.signal, assinatura);
+  await registrarCusto(impl, ctx, assinatura);
   const linhas = [
     `IMPLEMENTAÇÃO (Claude Code): ${impl.ok ? 'ok' : impl.timeout ? 'parou por tempo' : 'erro'} · US$ ${impl.costUsd.toFixed(4)} · ${impl.turns} passos`,
     impl.result.slice(0, MAX_OUTPUT),
@@ -116,7 +133,7 @@ export async function delegateAgent(args: any = {}, ctx) {
   const arquivos = new Set(impl.changed);
   let custoTotal = impl.costUsd;
 
-  const revisar = process.env.TEKO_AGENT_REVIEW !== '0' && impl.ok;
+  const revisar = process.env.TEKO_AGENT_REVIEW !== '0' && impl.ok && !ctx.signal?.aborted;
   if (revisar) {
     const { collectDiff, reviewDiff } = await import('../agents/review.js');
     const rev: any = await reviewDiff({ task, diff: await collectDiff(ctx.root), projectId: ctx.projectId || null });
@@ -134,13 +151,13 @@ export async function delegateAgent(args: any = {}, ctx) {
           (problemas.length ? `\n${problemas.map((p) => `- [${p.gravidade}] ${p.arquivo}: ${p.problema}`).join('\n')}` : ''),
       );
       const corrigir = problemas.filter((p) => p.gravidade !== 'baixa');
-      if (corrigir.length) {
+      if (corrigir.length && !ctx.signal?.aborted) {
         const fix = await runClaude(
           `Um revisor apontou problemas nas mudanças que você fez para a tarefa "${task}". Corrija só estes pontos:\n` +
             corrigir.map((p) => `- ${p.arquivo}: ${p.problema}`).join('\n'),
-          ctx.root,
+          ctx.root, ctx.signal, assinatura,
         );
-        registrarCusto(fix.costUsd, ctx);
+        await registrarCusto(fix, ctx, assinatura);
         custoTotal += fix.costUsd;
         fix.changed.forEach((f) => arquivos.add(f));
         linhas.push(`CORREÇÃO (Claude Code): ${fix.ok ? 'ok' : 'erro'} · US$ ${fix.costUsd.toFixed(4)}\n${fix.result.slice(0, 2500)}`);
@@ -149,6 +166,6 @@ export async function delegateAgent(args: any = {}, ctx) {
   }
 
   linhas.push(arquivos.size ? `ARQUIVOS ALTERADOS:\n${[...arquivos].map((f) => `- ${f}`).join('\n')}` : 'Nenhum arquivo novo alterado.');
-  linhas.push(`CUSTO TOTAL: US$ ${custoTotal.toFixed(4)}`);
+  linhas.push(`CUSTO TOTAL: US$ ${custoTotal.toFixed(4)} (estimativa)`);
   return { ok: impl.ok, output: linhas.join('\n\n') };
 }

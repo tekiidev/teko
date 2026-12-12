@@ -35,8 +35,8 @@ function repo() {
   return root;
 }
 
-async function rodar({ root, projectId, respostas, aprovar = () => false }) {
-  const fila = [...respostas];
+async function rodar({ root, projectId, respostas, confirmarFisicamente = false, aprovar = () => false }) {
+  const fila = [pedeFerramentas([{name:'load_tools',args:{names:['write_file','run_command']}}]),...respostas];
   const original = globalThis.fetch;
   globalThis.fetch = (async () => new Response(fila.shift() || texto, { status: 200 })) as typeof fetch;
   const eventos = [];
@@ -44,7 +44,7 @@ async function rodar({ root, projectId, respostas, aprovar = () => false }) {
     const modelo = listModels().find((m) => m.provider_id === 'openai');
     for await (const e of runChat({
       profileId: 'code', modelId: modelo.id, projectPath: root, projectId, sessionId: `s-${projectId}`,
-      system: 's', messages: [{ role: 'user', content: 'faz' }], tools: toolDefs(),
+      confirmarFisicamente, system: 's', messages: [{ role: 'user', content: 'faz' }], tools: toolDefs(),
     })) {
       eventos.push(e);
       if (e.type === 'tool_call' && e.requiresApproval) resolveApproval(e.id, aprovar(e));
@@ -92,4 +92,17 @@ test('modo perguntar: nada roda sem aprovação e não há checkpoint', async ()
   assert.equal(eventos.find((e) => e.type === 'tool_call').requiresApproval, true);
   assert.equal(eventos.some((e) => e.type === 'checkpoint'), false);
   assert.equal(fs.existsSync(path.join(root, 'x.txt')), false);
+});
+
+test('voz duvidosa exige confirmação física mesmo no Total', async () => {
+  const root = repo();
+  const id = projeto(root);
+  definirModo(id,'total',{confirmado:true});
+  const eventos = await rodar({root,projectId:id,confirmarFisicamente:true,
+    respostas:[pedeFerramentas([{name:'write_file',args:{path:'negado.txt',content:'x'}}])]});
+  const chamada = eventos.find(e=>e.type==='tool_call');
+  assert.equal(chamada.fisica,true);
+  assert.equal(chamada.requiresApproval,true);
+  assert.equal(fs.existsSync(path.join(root,'negado.txt')),false);
+  definirModo(id,'perguntar');
 });

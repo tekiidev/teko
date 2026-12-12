@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUr
 
 /// Janela maior que a pílula: o espaço sobrando é transparente e o mouse passa por ele.
 const LARGURA: f64 = 440.0;
-const ALTURA: f64 = 250.0;
+const ALTURA: f64 = 360.0;
 
 /// Tamanho atual da pílula (em pontos), avisado pelo ilha.js a cada mudança.
 #[derive(Default)]

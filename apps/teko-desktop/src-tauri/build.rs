@@ -6,6 +6,15 @@ fn main() {
         println!("cargo:rustc-env=TEKO_NODE={}", node.display());
     }
 
+    // O Finder também não herda a CLI do editor. Nunca adicione sua pasta inteira
+    // ao PATH do servidor, que é usado por outros comandos do Teko.
+    if let Some(bin) = std::env::var_os("PATH").and_then(|p| {
+        std::env::split_paths(&p).filter(|d| d.is_absolute())
+            .map(|d| d.join("codex")).find(|n| n.is_file())
+    }) {
+        println!("cargo:rustc-env=TEKO_CODEX={}", bin.display());
+    }
+
     // Declara os comandos do app no ACL do Tauri. Com isso cada janela só chama
     // os comandos liberados na capability dela (capabilities/*.json). A janela do
     // mapa carrega do Teko local por URL (origem "remota") e precisa disso pra

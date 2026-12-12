@@ -1,0 +1,13 @@
+{
+  "skills": 65,
+  "ferramentas": 560,
+  "perfis": {
+    "code": 745,
+    "plan": 745,
+    "docs": 740,
+    "review": 740,
+    "bug": 745,
+    "voice": 820,
+    "terse": 775
+  }
+}

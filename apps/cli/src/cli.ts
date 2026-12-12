@@ -43,6 +43,7 @@ ${c.accent('Na conversa')}
   /nova               ${c.dim('/new /clear')}                conversa nova
   /limpar             ${c.dim('/apagar')}                    apaga conversas salvas (pede confirmação)
   /desfazer [n]       ${c.dim('/undo')}                      desfaz o que a IA escreveu nesta conversa
+  /rapido <pergunta>        resposta curta sem ferramentas
   /uso                ${c.dim('/usage /cost')}               tokens, custo e economia
   /skills                                        lista as skills
   /semcache           ${c.dim('/nocache')}                   liga/desliga o cache local
@@ -60,6 +61,7 @@ const ALIASES: Record<string, string> = {
   nova: 'nova', new: 'nova', clear: 'nova', reset: 'nova',
   uso: 'uso', usage: 'uso', cost: 'uso', custo: 'uso',
   skills: 'skills',
+  rapido: 'rapido',
   modelos: 'modelos', models: 'modelos',
   modelo: 'modelo', model: 'modelo', switch: 'modelo',
   perfil: 'perfil', profile: 'perfil', perfis: 'perfil', profiles: 'perfil',
@@ -139,7 +141,7 @@ async function readStdin() {
 function routeLine(state: State) {
   const plan = planRoute({ profileId: state.profileId, modelId: state.modelId });
   const ready = plan.filter((m) => m.status === 'ready');
-  const first = ready[0]?.label || c.red('nenhum modelo pronto');
+  const first = state.profileId === 'auto' ? 'por tarefa' : ready[0]?.label || c.red('nenhum modelo pronto');
   const fixed = state.modelId ? plan.find((m) => m.modelId === state.modelId) : null;
   const fixedNote = fixed && fixed.status !== 'ready' ? c.amber(` (${fixed.reason}; usa o próximo da fila)`) : '';
   const modo = state.projectId ? modoDoProjeto(state.projectId) : 'perguntar';
@@ -150,6 +152,8 @@ function routeLine(state: State) {
 
 function printUsage() {
   const u = usageSummary();
+  if (u.quick.requests) console.log('  Perguntas rápidas na semana · ' + u.quick.requests + ' · ~' + fmtTokens(u.quick.saved) + ' tokens poupados');
+  for (const b of u.billing) console.log('  Semana · ' + b.source + ' · ' + b.requests + ' chamadas · ' + fmtTokens(b.tokens) + ' tokens · ' + fmtCost(b.cost));
   const row = (name, t) =>
     `  ${c.muted(name.padEnd(7))} ${c.white(fmtTokens(t.tokens).padStart(7))} tok  ${c.accent(fmtCost(t.cost).padStart(8))}  ${c.dim('cache')} ${fmtTokens(t.cached)}  ${c.dim('poupado')} ${c.green(fmtCost(t.saved))}  ${c.dim(`${t.requests} chamadas`)}`;
   console.log(['', row('hoje', u.today), row('semana', u.week), row('mês', u.month), row('total', u.total), ''].join('\n'));
@@ -271,6 +275,7 @@ async function turn(text: string, state: State, ask: (q: string) => Promise<bool
       case 'meta':
         state.sessionId = ev.sessionId;
         break;
+      case 'route': note(c.dim('  ' + ev.reason)); break;
       case 'redacted':
         note(c.dim(`  🔒 escondi ${ev.count} segredo${ev.count > 1 ? 's' : ''} antes de enviar pra ${ev.providerLabel}`));
         break;
@@ -348,7 +353,7 @@ async function chat(state: State) {
     const cmd = ALIASES[head];
     let options: string[] = [];
     if (cmd === 'modelo') options = ['auto', ...listModels().map((m) => m.id)];
-    if (cmd === 'perfil') options = listProfiles().map((p) => p.id);
+    if (cmd === 'perfil') options = ['auto', ...listProfiles().map((p) => p.id)];
     if (cmd === 'projeto') options = ['nenhum', ...db.prepare('SELECT slug FROM projects').all().map((p) => p.slug).filter(Boolean)];
     const hits = options.filter((o) => o.startsWith(arg));
     return [hits.map((h) => `/${head} ${h}`), line];
@@ -442,7 +447,7 @@ async function chat(state: State) {
         continue;
       }
       if (cmd === 'perfil') {
-        const perfis = listProfiles();
+        const perfis = [{id:'auto',label:'Automático por tarefa'},...listProfiles()];
         const ids = perfis.map((p) => p.id);
         let id: string | null = arg;
         if (!arg) {
@@ -498,7 +503,7 @@ async function chat(state: State) {
         console.log(`  ${routeLine(state)}\n`);
         continue;
       }
-      if (!getSkill(cmd)) { console.log(c.dim(`  comando desconhecido: /${cmd} (veja /ajuda)\n`)); continue; }
+      if (cmd !== 'rapido' && !getSkill(cmd)) { console.log(c.dim(`  comando desconhecido: /${cmd} (veja /ajuda)\n`)); continue; }
       // Skill: segue pro modelo, o runTurn injeta o conteúdo dela.
     }
 
@@ -528,7 +533,7 @@ async function main() {
     sessionId: null,
     projectId: project?.id || null,
     projectName: project?.name || null,
-    profileId: opts.profile || 'code',
+    profileId: opts.profile || 'auto',
     modelId: opts.model ? listModels().find((m) => m.id === opts.model || m.id.endsWith(`/${opts.model}`))?.id || opts.model : null,
     noCache: Boolean(opts.noCache),
   };
