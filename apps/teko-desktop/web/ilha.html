@@ -16,6 +16,7 @@
       --notch-h: 32px;
       --vol: 0; /* volume 0..1, vindo da aura */
       --mola: cubic-bezier(.2, .9, .25, 1.15);
+      --vermelho: #ff5f6d;
     }
     @property --giro { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
 
@@ -131,7 +132,29 @@
     .origens span { white-space: nowrap; }
     .origens span + span::before { content: ' · '; }
 
+    /* Modo Total (agentes sem perguntar): LED vermelho fixo e um ponto vermelho à direita.
+       Parada, a pílula sai um pouco do notch pra ele aparecer. */
+    .led-total { display: none; width: 6px; height: 6px; border-radius: 50%; background: var(--vermelho); box-shadow: 0 0 7px var(--vermelho); animation: respirar 2.4s ease-in-out infinite; }
+    #ilha.total .led-total { display: block; }
+    #ilha.total .lado:last-child { opacity: 1; }
+    #ilha.total:not(.ativa) .barras { display: none; }
+    #ilha.total.ativa .led-total { display: none; }
+    #ilha.total[data-estado="parado"]::before {
+      background: var(--vermelho); opacity: .85; animation: respirar 2.4s ease-in-out infinite;
+    }
+    #ilha.total[data-estado="parado"] { box-shadow: 0 6px 12px -7px rgba(255, 95, 109, .55); }
+    @keyframes respirar { 50% { opacity: .35; } }
+    #desligar-total {
+      display: none; height: 28px; border-radius: 14px; border: 1px solid rgba(255, 95, 109, .55);
+      background: rgba(255, 95, 109, .1); color: var(--vermelho); font: inherit; font-size: 11.5px; cursor: pointer;
+      align-items: center; justify-content: center; gap: 7px;
+    }
+    #desligar-total:hover { background: rgba(255, 95, 109, .2); }
+    #desligar-total .led-total { display: block; }
+    #ilha.total #desligar-total { display: flex; }
+
     @media (prefers-reduced-motion: reduce) {
+      .led-total, #ilha.total[data-estado="parado"]::before { animation: none; }
       #ilha, #legenda, .barras i { transition: none; }
       #ilha::before, .pontos i { animation: none; }
       #ilha[data-estado="ouvindo"]::before, #ilha[data-estado="pensando"]::before { opacity: .7; }
@@ -167,6 +190,7 @@
       <span class="lado">
         <span class="barras" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
         <span class="pontos" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="led-total" title="Modo Total: agentes agindo sem perguntar"></span>
       </span>
     </div>
     <div id="legenda" aria-live="polite"></div>
@@ -178,6 +202,7 @@
         <button class="botao" id="cancelar" type="button" aria-label="Parar" title="Parar (Esc)"><svg><use href="#i-parar"/></svg></button>
         <button class="botao ligado" id="aura" type="button" aria-label="Mostrar ou esconder a aura" aria-pressed="true" title="Aura na tela"><svg><use href="#i-aura"/></svg></button>
       </div>
+      <button id="desligar-total" type="button" title="Volta cada projeto pro modo salvo (Perguntar ou Automático)"><span class="led-total"></span>Modo Total ligado · desligar</button>
       <div class="campo">
         <input id="pedido" type="text" placeholder="Peça algo ao Teko" autocomplete="off" spellcheck="false" />
         <button id="enviar" type="button" aria-label="Enviar"><svg><use href="#i-enviar"/></svg></button>

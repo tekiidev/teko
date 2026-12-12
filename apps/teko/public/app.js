@@ -162,6 +162,7 @@ async function loadBootstrap() {
   if (!state.projectId && state.projects[0]) state.projectId = state.projects[0].id;
   if (!state.chat.projectId) state.chat.projectId = state.projectId;
   renderShell();
+  refreshPermissao();
   return state.data;
 }
 
@@ -171,6 +172,74 @@ async function refreshUsage() {
     if (state.data) state.data.usage = usage;
     renderUsageMini(usage);
   } catch { /* ignore */ }
+}
+
+/* ---------------- permissão ---------------- */
+
+const MODOS_PERMISSAO = {
+  perguntar: { nome: 'Perguntar', desc: 'Escrita e comandos pedem sua aprovação.' },
+  automatico: { nome: 'Automático', desc: 'Cria e edita arquivos do projeto sem perguntar. Comandos ainda pedem.' },
+  total: { nome: 'Total', desc: 'Tudo sem perguntar. Vale até fechar o Teko.' },
+};
+
+const AVISO_TOTAL = `Modo Total: os agentes vão escrever arquivos e rodar comandos neste projeto sem perguntar.
+
+Continua valendo:
+· checkpoint antes da primeira alteração (dá pra voltar tudo)
+· bloqueios fixos: comando destrutivo, segredos (.env, chaves), fora do projeto
+· publicar (git push, npm publish, deploy) sempre pergunta
+· teto de custo e de tempo por tarefa
+· desliga sozinho ao fechar o Teko
+
+Ligar o modo Total?`;
+
+async function modoDoProjeto(projectId) {
+  if (!projectId) return 'perguntar';
+  const r = await api(`/api/projects/${encodeURIComponent(projectId)}/permissao`);
+  return r.modo;
+}
+
+/** Troca o modo; o Total mostra o aviso antes. Devolve o modo que ficou valendo. */
+async function trocarModo(projectId, modo) {
+  if (modo === 'total' && !confirm(AVISO_TOTAL)) return modoDoProjeto(projectId);
+  try {
+    const r = await api(`/api/projects/${encodeURIComponent(projectId)}/permissao`, {
+      method: 'POST',
+      body: { modo, confirmado: modo === 'total' },
+    });
+    toast(`Permissão: ${MODOS_PERMISSAO[r.modo].nome}`, r.modo === 'total' ? 'err' : 'ok');
+    refreshPermissao();
+    return r.modo;
+  } catch (err) {
+    toast(err.message, 'err');
+    return modoDoProjeto(projectId);
+  }
+}
+
+/** Selo vermelho no topo enquanto algum projeto estiver no modo Total. */
+async function refreshPermissao() {
+  try {
+    const r = await api('/api/permissao');
+    const badge = $('#total-badge');
+    badge.hidden = !r.total;
+    const nomes = r.projetos.map((id) => state.projects.find((p) => p.id === id)?.name || id);
+    badge.title = r.total
+      ? `Sem perguntar em: ${nomes.join(', ')}. Clique pra voltar ao modo salvo de cada projeto.`
+      : '';
+  } catch { /* servidor fora do ar: o resto da tela já avisa */ }
+}
+
+async function desligarTotal() {
+  try {
+    await api('/api/permissao/desligar', { method: 'POST' });
+    toast('Modo Total desligado', 'ok');
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+  await refreshPermissao();
+  // Atualiza o que estiver na tela mostrando o modo.
+  if ($('#perm-select')) $('#perm-select').value = await modoDoProjeto(state.chat.projectId).catch(() => 'perguntar');
+  if ($('#perm-card')) renderPermissaoCard(state.projectId);
 }
 
 function renderUsageMini(usage) {
@@ -998,6 +1067,9 @@ function mountChat() {
           <select id="profile-select" title="Perfil de tarefa">${profileOptions(state.chat.profileId)}</select>
           <select id="model-select" title="Modelo (com fallback)">${modelOptions(state.chat.modelId)}</select>
           <select id="project-select" class="proj" title="Projeto no contexto">${projectOptions(state.chat.projectId)}</select>
+          <select id="perm-select" title="Quanto os agentes podem fazer sem perguntar neste projeto">
+            ${Object.entries(MODOS_PERMISSAO).map(([id, m]) => `<option value="${id}">${m.nome}</option>`).join('')}
+          </select>
           <span class="grow"></span>
           <span id="route-chip" class="chip">—</span>
         </div>
@@ -1037,7 +1109,13 @@ function mountChat() {
   $('#project-select').onchange = (e) => {
     state.chat.projectId = e.target.value || null;
     loadSessions();
+    syncPermSelect();
   };
+  $('#perm-select').onchange = async (e) => {
+    e.target.value = await trocarModo(state.chat.projectId, e.target.value);
+    syncPermSelect();
+  };
+  syncPermSelect();
   $('#send').onclick = sendMessage;
   $('#no-cache').onclick = (e) => {
     state.chat.noCache = !state.chat.noCache;
@@ -1176,6 +1254,7 @@ function renderTool(tool) {
   return `<div class="tool ${tone}">
     <div class="tool-head">
       <span class="tool-name">${esc(tool.name)}</span>
+      ${tool.auto ? `<span class="chip ${tool.modo === 'total' ? 'red' : 'amber'}" title="Rodou sem perguntar (modo ${esc(MODOS_PERMISSAO[tool.modo]?.nome || tool.modo)})">sem perguntar</span>` : ''}
       <span class="chip">${labels[tool.status] || tool.status}</span>
     </div>
     <div class="tool-preview">${esc(tool.preview || '')}</div>
@@ -1322,11 +1401,17 @@ async function sendMessage() {
           assistant.notes = assistant.notes.filter((n) => !n.startsWith('→'));
           scheduleMessages();
         }
+        if (ev.type === 'checkpoint') {
+          assistant.notes.push(ev.ok ? 'checkpoint salvo (Projetos > Voltar)' : `sem checkpoint: ${ev.message || 'pasta sem git'}`);
+          scheduleMessages();
+        }
         if (ev.type === 'tool_call') {
           assistant.tools.push({
             id: ev.id,
             name: ev.name,
             preview: ev.preview,
+            auto: Boolean(ev.auto),
+            modo: ev.modo,
             requiresApproval: ev.requiresApproval,
             status: ev.requiresApproval ? 'pending' : 'running',
             output: '',
@@ -1457,6 +1542,17 @@ function statCard(label, totals, sub) {
   </div>`;
 }
 
+/** Seletor de modo no chat: sem projeto não há modo (fica em Perguntar, travado). */
+async function syncPermSelect() {
+  const sel = $('#perm-select');
+  if (!sel) return;
+  sel.disabled = !state.chat.projectId;
+  const modo = await modoDoProjeto(state.chat.projectId).catch(() => 'perguntar');
+  sel.value = modo;
+  sel.classList.toggle('perm-total', modo === 'total');
+  sel.classList.toggle('perm-auto', modo === 'automatico');
+}
+
 /* ---------------- projects ---------------- */
 
 function mountProjects() {
@@ -1514,6 +1610,67 @@ function renderProjectList() {
   });
 }
 
+/** Card de permissão do projeto: os três modos e o checkpoint pra voltar a pasta. */
+async function renderPermissaoCard(projectId) {
+  const card = $('#perm-card');
+  if (!card || !projectId) return;
+  const project = state.projects.find((p) => p.id === projectId);
+  const [modo, ckpt] = await Promise.all([
+    modoDoProjeto(projectId).catch(() => 'perguntar'),
+    project?.path
+      ? api(`/api/projects/${encodeURIComponent(projectId)}/checkpoint`).catch(() => null)
+      : null,
+  ]);
+  if (state.projectId !== projectId) return; // trocou de projeto enquanto carregava
+
+  const mudancas = ckpt?.mudancas || [];
+  card.innerHTML = `
+    <div class="card-head">
+      <h2>Permissão dos agentes</h2><span class="grow"></span>
+      <span class="chip ${modo === 'total' ? 'red' : modo === 'automatico' ? 'amber' : ''}">${MODOS_PERMISSAO[modo].nome}</span>
+    </div>
+    <div class="card-body">
+      <div class="perm-modos" role="radiogroup" aria-label="Modo de permissão">
+        ${Object.entries(MODOS_PERMISSAO).map(([id, m]) => `
+          <button class="perm-modo ${id === modo ? 'on' : ''} ${id}" role="radio" aria-checked="${id === modo}" data-modo="${id}">
+            <b>${m.nome}</b><span>${m.desc}</span>
+          </button>`).join('')}
+      </div>
+      <div class="dim small" style="margin-top:8px">Em qualquer modo: publicar sempre pergunta, comandos destrutivos e segredos ficam bloqueados, e cada tarefa tem teto de custo e de tempo.</div>
+      <hr class="sep">
+      <div class="row">
+        <b class="grow">Checkpoint</b>
+        ${ckpt ? `<span class="dim small">${esc(fmtDate(ckpt.criadoEm))}</span>` : ''}
+        <button class="btn sm danger" id="voltar-checkpoint" ${mudancas.length ? '' : 'disabled'}>Voltar pra antes da tarefa</button>
+      </div>
+      <div class="dim small" style="margin-top:6px">
+        ${!project?.path ? 'Projeto sem pasta: não há checkpoint.'
+          : !ckpt ? 'Nenhum ainda. Ele é feito antes da primeira alteração sem pergunta.'
+          : mudancas.length ? `${mudancas.length} ${mudancas.length === 1 ? 'arquivo volta' : 'arquivos voltam'}:` : 'Nada mudou desde o checkpoint.'}
+      </div>
+      ${mudancas.length ? `<pre class="perm-mudancas">${esc(mudancas.slice(0, 30).join('\n'))}${mudancas.length > 30 ? `\n… e mais ${mudancas.length - 30}` : ''}</pre>` : ''}
+    </div>`;
+
+  card.querySelectorAll('[data-modo]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (btn.dataset.modo === modo) return;
+      await trocarModo(projectId, btn.dataset.modo);
+      renderPermissaoCard(projectId);
+    };
+  });
+  const voltar = $('#voltar-checkpoint');
+  if (voltar) voltar.onclick = async () => {
+    if (!confirm(`Voltar a pasta pra antes da tarefa?\n\n${mudancas.slice(0, 15).join('\n')}${mudancas.length > 15 ? '\n…' : ''}\n\nO que foi criado depois é apagado. O stage e as branches não mudam.`)) return;
+    try {
+      const r = await api(`/api/projects/${encodeURIComponent(projectId)}/checkpoint`, { method: 'POST' });
+      toast(r.ok ? 'Pasta voltou pro checkpoint' : r.output, r.ok ? 'ok' : 'err');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+    renderPermissaoCard(projectId);
+  };
+}
+
 async function renderProjectDetail(project) {
   const box = $('#proj-detail');
   if (!box) return;
@@ -1527,6 +1684,7 @@ async function renderProjectDetail(project) {
     api(`/api/search/status?projectId=${encodeURIComponent(project.id)}`).catch(() => null),
   ]);
 
+  setTimeout(() => renderPermissaoCard(project.id));
   box.innerHTML = `
     <div class="card">
       <div class="card-head">
@@ -1549,6 +1707,8 @@ async function renderProjectDetail(project) {
         </div>
       </div>
     </div>
+
+    <div class="card" style="margin-top:14px" id="perm-card"></div>
 
     <div class="card" style="margin-top:14px">
       <div class="card-head">
@@ -2234,6 +2394,9 @@ $('#nav').addEventListener('click', (e) => {
     setInterval(() => {
       if (!state.chat.streaming) refreshUsage();
     }, 60_000);
+    // O Total também pode ser ligado pela CLI ou desligado pela ilha: confere sempre.
+    setInterval(refreshPermissao, 5_000);
+    $('#total-badge').onclick = desligarTotal;
   } catch (err) {
     $('#view').innerHTML = `<div class="view-pad"><div class="banner">Falha ao carregar: ${esc(err.message)}</div></div>`;
   }

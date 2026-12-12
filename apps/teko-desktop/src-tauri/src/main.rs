@@ -287,6 +287,7 @@ fn main() {
         .manage(ItemGestos(std::sync::Mutex::new(None)))
         .manage(MicLigado { ligado: AtomicBool::new(true), item: std::sync::Mutex::new(None) })
         .manage(ilha::AreaIlha::default())
+        .manage(ilha::ModoTotal::default())
         .manage(AuraVisivel { ligada: AtomicBool::new(true), item: std::sync::Mutex::new(None) })
         .manage(servicos::Servicos::default())
         // Abrir junto com o Mac (LaunchAgent); liga e desliga no menu da barra.
@@ -326,7 +327,7 @@ fn main() {
             PermissionKind::Camera | PermissionKind::Microphone => PermissionResponse::Allow,
             _ => PermissionResponse::Default,
         })
-        .invoke_handler(tauri::generate_handler![voice_local_request, open_context_map, close_context_map, definir_esc, chat_stream, approve_tool, aura_geometria, posicionar_aura, aura_centralizar, definir_aura, definir_gestos, sair_teko, definir_microfone, ilha::ilha_info, ilha::ilha_area, ilha::ilha_uso])
+        .invoke_handler(tauri::generate_handler![voice_local_request, open_context_map, close_context_map, definir_esc, chat_stream, approve_tool, aura_geometria, posicionar_aura, aura_centralizar, definir_aura, definir_gestos, sair_teko, definir_microfone, ilha::ilha_info, ilha::ilha_area, ilha::ilha_uso, ilha::ilha_total, ilha::desligar_total])
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -380,7 +381,11 @@ fn main() {
             let junto = CheckMenuItem::with_id(app, "login", "Abrir junto com o Mac", true, app.autolaunch().is_enabled().unwrap_or(false), None::<&str>)?;
             let junto_menu = junto.clone();
             let sair = MenuItem::with_id(app, "sair", "Sair do Teko", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&microfone, &escuta, &estalo, &mapa, &gestos, &ilha_item, &aura_item, &centralizar, &junto, &dica, &sair])?;
+            // Modo Total (agentes sem perguntar): o vigia acende e apaga; ligar é no painel ou na CLI.
+            let total = MenuItem::with_id(app, "total", "Modo Total desligado", false, None::<&str>)?;
+            *app.state::<ilha::ModoTotal>().item.lock().unwrap() = Some(total.clone());
+            ilha::vigiar_total(app.handle().clone());
+            let menu = Menu::with_items(app, &[&total, &microfone, &escuta, &estalo, &mapa, &gestos, &ilha_item, &aura_item, &centralizar, &junto, &dica, &sair])?;
             let escuta_menu = escuta.clone();
             let estalo_menu = estalo.clone();
             let gestos_menu = gestos.clone();
@@ -397,6 +402,14 @@ fn main() {
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "sair" => app.exit(0),
+                    "total" => {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) = ilha::desligar_total(app).await {
+                                eprintln!("[Teko] não consegui desligar o modo Total: {err}");
+                            }
+                        });
+                    }
                     "aura" => {
                         // O menu já trocou a marca sozinho: só repassa o novo estado.
                         let estado = app.state::<AuraVisivel>();

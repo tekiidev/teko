@@ -50,6 +50,14 @@ export function projetosEmTotal(): string[] {
   return [...totalLigado.keys()];
 }
 
+/** Desliga o modo total de todos os projetos (botão da ilha, menu da barra, selo do painel).
+ *  Cada projeto volta pro modo salvo. Devolve os projetos que estavam no total. */
+export function desligarTotal(): string[] {
+  const eram = projetosEmTotal();
+  totalLigado.clear();
+  return eram;
+}
+
 /** Ferramentas que mexem nos arquivos do projeto: o modo automático libera só estas. */
 const EDICAO = new Set(['write_file', 'edit_file']);
 
