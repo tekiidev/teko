@@ -10,6 +10,7 @@
 // Depois da ativação e dos comandos locais, o modo chamada usa áudio do provedor.
 // Tudo passa só pelo servidor local do Teko (npm start) em 127.0.0.1:4780.
 
+import { criarDetectorGestos, detectorInterrupcao } from './gestos-chamada.js';
 import { criarAura } from './aura.js';
 import { criarDetectorEstalo } from './estalo.js';
 import { comandoLocal, comandoComChamadoParecido } from './comandos.js';
@@ -100,11 +101,7 @@ let gestosSolicitados = false;
 let gestosStream = null;
 let gestosLandmarker = null;
 let gestosFrame = 0;
-let gestosBase = null;
-let gestosInicio = 0;
-let gestosMapaAberto = false;
-let gestosEmT = false;
-let tDesde = 0; // quando o T começou a aparecer (precisa ficar firme um instante)
+let detectarGesto = criarDetectorGestos();
 let statusGestoAtual = '';
 
 function statusGesto(texto) {
@@ -315,7 +312,7 @@ async function mudarOpcao(item) {
 }
 
 let falaAtual = null;
-let sobreposicao = [];
+let detectarInterrupcao = detectorInterrupcao();
 const fontes = new Set();
 let proximoSom = 0;
 function audioChamada(delta) {
@@ -350,10 +347,8 @@ function aoQuadro(quadro) {
     return;
   }
   if (modo === 'ocupado' && falaAtual && opcoes.chamada && !aprovacao) {
-    if (v > Math.max(.035,piso*4)) sobreposicao.push(quadro);
-    else sobreposicao = [];
-    if (sobreposicao.length >= 3) {
-      const inicio = sobreposicao;
+    const inicio = detectarInterrupcao(quadro, v, piso);
+    if (inicio) {
       cancelarConversa();
       comecarGravacao({auto:true,seguimento:true});
       gravacao.pedacos = inicio;
@@ -483,7 +478,7 @@ function cancelarConversa() {
   if (modo !== 'gravando' && modo !== 'ocupado') return definirEsc(false);
   if (falaAtual) requisicaoLocal('cancelar',{id:falaAtual},'application/json').catch(()=>{});
   falaAtual = null;
-  sobreposicao = [];
+  detectarInterrupcao = detectorInterrupcao();
   ciclo += 1; // respostas e falas em andamento deste ciclo são ignoradas
   if (aprovacao) aprovacao.responder(false); // nega a ferramenta que esperava resposta
   pararFala();
@@ -680,7 +675,7 @@ async function responder(texto, meu, {faixa, falaId} = {}) {
 function fim(meu, seguir = false) {
   if (meu !== ciclo) return;
   falaAtual = null;
-  sobreposicao = [];
+  detectarInterrupcao = detectorInterrupcao();
   if (seguir && escuta && mic) {
     modo = 'ocupado'; // segura os quadros do microfone até a fala dele parar de ecoar
     setTimeout(() => {
@@ -992,10 +987,7 @@ async function desligarGestos(silencioso = false) {
   }
   preview?.classList.remove('ativa');
   aura.janelaCamera(false);
-  gestosBase = null;
-  gestosInicio = 0;
-  gestosMapaAberto = false;
-  gestosEmT = false;
+  detectarGesto = criarDetectorGestos();
   aura.formaT(false);
   statusGesto('');
   if (!silencioso) mostrar('teko', 'Gesto T desligado; câmera fechada.', 3000);
@@ -1146,63 +1138,6 @@ function aplicarAuraVisivel() {
   aura.repouso(auraLigada);
 }
 
-// Juntar as mãos desliga a aura, igual fechar o mapa: juntas e paradas ~0,5 s, ou
-// afastar e juntar. Mãos cruzadas são o T e não contam.
-// Com as palmas encostadas a câmera às vezes perde uma das mãos: se uma some logo depois
-// de estarem juntas, continua valendo.
-let juntasDesde = 0;
-let desligouEm = 0;
-let ultimoPar = null; // { d, t } da última vez que as duas mãos apareceram
-let afastadasEm = 0;
-
-const anguloMao = (m) => Math.atan2(m[9].y - m[0].y, m[9].x - m[0].x);
-
-/** Distância entre as mãos agora (ou logo antes de a câmera perder uma), ou null. */
-function distanciaMaos(maos, agora) {
-  if (maos.length >= 2) return Math.hypot(maos[0][9].x - maos[1][9].x, maos[0][9].y - maos[1][9].y);
-  if (maos.length === 1 && ultimoPar && agora - ultimoPar.t < 400) return ultimoPar.d;
-  return null;
-}
-
-/** Mãos perto uma da outra: aí não é pinça (o polegar encosta no indicador com as palmas juntas). */
-function maosPerto(maos, agora) {
-  const d = distanciaMaos(maos, agora);
-  const perto = d != null && d < 0.2;
-  // Juntar as mãos faz barulho; não pode virar "estalo".
-  if (perto) estaloSilenciadoAte = Math.max(estaloSilenciadoAte, agora + 1500);
-  return perto;
-}
-
-function gestoJuntar(maos, agora) {
-  if (maos.length >= 2) {
-    const d = Math.hypot(maos[0][9].x - maos[1][9].x, maos[0][9].y - maos[1][9].y);
-    ultimoPar = { d, t: agora };
-    if (d > 0.3) afastadasEm = agora;
-    // Cruzadas = T, não é juntar.
-    if (Math.abs(Math.cos(anguloMao(maos[0]) - anguloMao(maos[1]))) < 0.6) { juntasDesde = 0; return false; }
-  }
-  if ((!auraLigada && modo !== 'ocupado' && modo !== 'gravando') || gestosEmT || agora - desligouEm < 1500) { juntasDesde = 0; return false; }
-  const d = distanciaMaos(maos, agora);
-  if (d == null) { juntasDesde = 0; return false; }
-  const desligar = () => {
-    cancelarConversa();
-    juntasDesde = 0;
-    afastadasEm = 0;
-    desligouEm = agora;
-    window.__TAURI__.core.invoke('definir_aura', { visivel: false }).catch(() => {});
-    mostrar('teko', 'Aura desligada. Estale os dedos pra chamar de novo.', 2500);
-    return true;
-  };
-  if (d < 0.12 && agora - afastadasEm < 2500) return desligar(); // afastar e juntar
-  if (d < 0.16) {
-    juntasDesde = juntasDesde || agora;
-    if (agora - juntasDesde >= 500) return desligar();
-  } else {
-    juntasDesde = 0;
-  }
-  return false;
-}
-
 async function restaurarAura() {
   try {
     const salvo = JSON.parse(localStorage.getItem(AURA_GUARDADA) || 'null');
@@ -1317,111 +1252,45 @@ async function ligarGestosAgora() {
         const janelaAberta = detectedHands.length >= 2 || Boolean(pegada);
         preview?.classList.toggle('ativa', janelaAberta);
         aura.janelaCamera(janelaAberta);
-        // Pinça (polegar encostando no indicador) confirma uma aprovação pendente.
-        if (aprovacao && detectedHands.length === 1 && detectedHands.some((m) => Math.hypot(m[4].x - m[8].x, m[4].y - m[8].y) < 0.045)) {
-          aprovacao.responder(true);
-        }
-        const agoraGesto = performance.now();
-        // Logo depois do T, afastar as mãos é abrir o mapa: diagonal e juntar ficam de fora.
-        const depoisDoT = gestosEmT || (gestosBase != null && agoraGesto - gestosInicio < 2500);
-        // Juntar as mãos (desliga a aura) vem antes da pinça: com as palmas juntas o polegar
-        // encosta no indicador e virava "pinça de duas mãos".
-        if (!depoisDoT && !gestosMapaAberto && gestoJuntar(detectedHands, agoraGesto)) {
-          if (gestosSolicitados) gestosFrame = requestAnimationFrame(animate);
-          return;
-        }
-        // Pinça sem aprovação pendente = mover ou redimensionar a aura (só com as mãos longe).
-        if (!aprovacao && !gestosMapaAberto && !maosPerto(detectedHands, agoraGesto) && (await tratarPinca(detectedHands, agoraGesto))) {
-          if (gestosSolicitados) gestosFrame = requestAnimationFrame(animate);
-          return;
-        }
-        // Diagonal centraliza a aura.
-        if (!depoisDoT && !gestosMapaAberto && gestoDiagonal(detectedHands, agoraGesto)) {
-          if (gestosSolicitados) gestosFrame = requestAnimationFrame(animate);
-          return;
-        }
-        const hands = detectedHands.filter((landmarks) => {
-          const wrist = landmarks[0];
-          const extended = [8, 12, 16, 20].filter((tip, index) => {
-            const pip = [6, 10, 14, 18][index];
-            return Math.hypot(landmarks[tip].x - wrist.x, landmarks[tip].y - wrist.y) >
-              Math.hypot(landmarks[pip].x - wrist.x, landmarks[pip].y - wrist.y) * 1.05;
-          }).length;
-          return extended >= 2; // mão aberta (tolera dedos meio dobrados)
+        const gesto = detectarGesto(detectedHands, agora, {
+          podeParar: auraLigada || emConversa,
+          podeAbrirMapa: !emConversa || Boolean(gravacao?.porT && !gravacao.falou),
+          aprovacao: Boolean(aprovacao),
         });
-        const now = performance.now();
-        // Depois do T, a janela pra descolar fica aberta 2,5 s desde a última vez que o T foi visto.
-        const emJanela = gestosBase != null && now - gestosInicio < 2500;
-        const abrirMapa = async () => {
-          if (modo === 'gravando' && !gravacao?.falou) cancelarGravacao();
-          aura.formaT(false);
-          gestosEmT = false;
-          gestosMapaAberto = true;
+        if (gesto.perto) estaloSilenciadoAte = agora + 1500;
+        aura.formaT(Boolean(gesto.t));
+        if (gesto.acao === 'parar') {
+          cancelarConversa();
+          await window.__TAURI__.core.invoke('definir_aura', { visivel: false });
+          mostrar('teko', 'Aura desligada. Estale os dedos pra chamar de novo.', 2500);
+        } else if (gesto.acao === 'confirmar') {
+          aprovacao?.responder(true);
+        } else if (gesto.acao === 'mapa') {
+          if (gravacao?.porT && !gravacao.falou) cancelarGravacao();
+          await desligarGestos(true);
           try {
-            await desligarGestos(true);
             await window.__TAURI__.core.invoke('open_context_map');
             mostrar('teko', 'Mapa neural aberto. Junte as mãos para fechar.', 3500);
           } catch (err) {
-            gestosMapaAberto = false;
-            mostrar('erro', `Não consegui abrir o mapa: ${err.message || err}`, 5000);
+            mostrar('erro', 'Não consegui abrir o mapa: ' + (err.message || err), 5000);
             await ligarGestos();
           }
-        };
-        // Descolar o T já abre: basta as mãos se afastarem um pouco, mesmo que os dedos
-        // fechem ou que o detector perca uma mão por um instante.
-        if (emJanela && !gestosMapaAberto && detectedHands.length >= 2) {
-          const d = Math.hypot(detectedHands[0][9].x - detectedHands[1][9].x, detectedHands[0][9].y - detectedHands[1][9].y);
-          // Afastar ~6% da imagem: mais que um tremor das mãos, sem precisar abrir os braços.
-          if (d > gestosBase + .06) await abrirMapa();
-        }
-        if (gestosMapaAberto) {
-          // já abriu neste quadro
-        } else if (detectedHands.length >= 2 && hands.length >= 1) {
-          // T tolerante: basta uma mão aberta (a outra pode estar meio fechada).
-          const [m1, m2] = detectedHands;
-          const a = m1[9], b = m2[9];
-          const distance = Math.hypot(a.x - b.x, a.y - b.y);
-          const angleA = Math.atan2(m1[9].y - m1[0].y, m1[9].x - m1[0].x);
-          const angleB = Math.atan2(m2[9].y - m2[0].y, m2[9].x - m2[0].x);
-          // Cruzadas: a partir de ~30° entre as mãos já conta (um T perfeito é 90°);
-          // lado a lado (paralelas) não.
-          const cruzadas = Math.abs(Math.cos(angleA - angleB)) < .87;
-          // Encostando: ponta de algum dedo de uma mão perto da palma da outra.
-          const encosta = (p, q) => Math.min(...[4, 8, 12, 16, 20].flatMap((t) => [0, 5, 9, 13, 17].map((k) => Math.hypot(p[t].x - q[k].x, p[t].y - q[k].y))));
-          const juntas = distance < .33 || Math.min(encosta(m1, m2), encosta(m2, m1)) < .1;
-          // Mão passando na frente da câmera não arma o T.
-          if (cruzadas && juntas) tDesde = tDesde || now; else tDesde = 0;
-          // Firme por 0,35 s: o mapa só abre de propósito.
-          const formsT = cruzadas && juntas && now - tDesde >= 350;
-          if (formsT) {
-            aura.formaT(true);
-            statusGesto('T reconhecido · agora descole as mãos');
-            if (!gestosEmT && modo === 'vigia' && mic) {
-              ciclo += 1;
-              trecho = null;
-              bipe();
-              comecarGravacao({auto:true});
-            }
-            if (!gestosEmT) mostrar('teko', 'T reconhecido. Fale ou descole as mãos para abrir o mapa.', 1800);
-            gestosEmT = true;
-            // Base = o T mais junto visto; a janela renova enquanto o T continua.
-            gestosBase = gestosBase == null || !emJanela ? distance : Math.min(gestosBase, distance);
-            gestosInicio = now;
-          } else if (!emJanela) {
-            gestosBase = null;
-            aura.formaT(false);
-            gestosEmT = false;
-            statusGesto('Forme um T com as mãos e depois descole');
+          return;
+        } else if (gesto.acao === 'chamar') {
+          if (modo === 'vigia' && mic) {
+            ciclo += 1;
+            trecho = null;
+            bipe();
+            comecarGravacao({auto:true});
+            gravacao.porT = true;
+            mostrar('teko', 'T reconhecido. Fale ou descole as mãos para abrir o mapa.', 1800);
           }
-        } else if (!emJanela) {
-          gestosBase = null;
-          gestosInicio = 0;
-          aura.formaT(false);
-          gestosEmT = false;
-          tDesde = 0;
-          statusGesto(detectedHands.length < 2
-            ? 'Mostre as duas mãos para a câmera'
-            : 'Abra os dedos de uma das mãos');
+          statusGesto('T reconhecido · descole as mãos para abrir o mapa');
+        } else if (!gesto.t && !aprovacao) {
+          const arrastando = !gesto.perto && await tratarPinca(detectedHands, agora);
+          if (!arrastando && !gestoDiagonal(detectedHands, agora)) {
+            statusGesto(detectedHands.length < 2 ? 'Mostre as duas mãos para a câmera' : 'Forme um T e depois descole');
+          }
         }
       } catch (err) {
         console.error('[Teko] erro no detector de gestos:', err);
