@@ -7,7 +7,7 @@
 //      Depois da resposta a conversa continua: ele segue ouvindo sem precisar do "Teko" até
 //      ficar VAD.esperaSeguimento sem ninguém falar (ou você dizer "tchau"/"valeu").
 //   2. Segurar ⌥ Espaço: grava enquanto segura.
-// Depois: transcrever (whisper local) -> Teko responde (perfil Voz) -> falar (say do macOS).
+// Depois da ativação e dos comandos locais, o modo chamada usa áudio do provedor.
 // Tudo passa só pelo servidor local do Teko (npm start) em 127.0.0.1:4780.
 
 import { criarAura } from './aura.js';
@@ -16,6 +16,10 @@ import { comandoLocal, comandoComChamadoParecido } from './comandos.js';
 
 const API = 'http://127.0.0.1:4780/api';
 const ROTAS_VOZ = {
+  inicio: `${API}/voice/inicio`,
+  atalho: `${API}/voice/atalho`,
+  cancelar: `${API}/voice/cancelar`,
+  opcoes: `${API}/voice/opcoes`,
   wake: `${API}/voice/wake`,
   transcribe: `${API}/voice/transcribe`,
   chat: `${API}/chat`,
@@ -241,7 +245,7 @@ function fecharMic() {
 
 /** Decide o que fazer com o microfone conforme o modo (e desliga quando não precisa). */
 // Com a escuta ligada o microfone fica aberto (o macOS mostra o ponto laranja), mas o áudio
-// só é usado na vigia ou gravando; enquanto o Teko pensa e fala, os quadros são ignorados.
+// durante a chamada, o microfone também permite interromper a resposta.
 async function ajustarMic() {
   if (micLigado && (modo === 'gravando' || escuta)) {
     if (await abrirMic()) {
@@ -277,9 +281,87 @@ function definirMic(ligado) {
   mostrar('teko', ligado ? 'Microfone ligado.' : 'Microfone desligado. Nada é ouvido até você ligar de novo.', 2500);
 }
 
+let opcoes = {chamada:true, locutor:'off'};
+let apagarAte = 0;
+async function mudarOpcao(item) {
+  const body = {};
+  if (item === 'chamada') body.chamada = !opcoes.chamada;
+  if (item === 'ciclo') body.locutor = {off:'todas',todas:'risco',risco:'off'}[opcoes.locutor];
+  if (item === 'locutor' || item === 'risco') {
+    const alvo = item === 'risco' ? 'risco' : 'todas';
+    body.locutor = opcoes.locutor === alvo ? 'off' : alvo;
+  }
+  if (item === 'apagar-vozes') {
+    avisarIlha('teko-apagar',performance.now() > apagarAte);
+    if (performance.now() > apagarAte) {
+      apagarAte = performance.now()+5000;
+      return mostrar('teko','Para apagar todas as vozes, clique de novo em até 5 segundos.',5000);
+    }
+    apagarAte = 0;
+    body.locutor = 'apagar';
+  }
+  try {
+    const bytes = await requisicaoLocal('opcoes',body,'application/json');
+    opcoes = JSON.parse(new TextDecoder().decode(bytes));
+    if (item) {
+      cancelarConversa();
+      mostrar('teko', body.locutor === 'apagar' ? 'Vozes apagadas.' : 'Chamada ' + (opcoes.chamada ? 'ligada' : 'desligada') + ' · verificação ' + opcoes.locutor, 2600);
+    }
+  } catch (e) {
+    if (item) mostrar('erro',e.message,5000);
+    else setTimeout(()=>mudarOpcao(),2500);
+  }
+  avisarIlha('teko-opcoes',opcoes);
+}
+
+let falaAtual = null;
+let sobreposicao = [];
+const fontes = new Set();
+let proximoSom = 0;
+function audioChamada(delta) {
+  const c = audio();
+  const bytes = Uint8Array.from(atob(delta), ch => ch.charCodeAt(0));
+  const pcm = new Int16Array(bytes.buffer);
+  const som = c.createBuffer(1,pcm.length,24000);
+  const dados = som.getChannelData(0);
+  for (let i=0; i<pcm.length; i++) dados[i] = pcm[i]/32768;
+  const fonte = c.createBufferSource();
+  fonte.buffer = som;
+  fonte.connect(falaAnalisador);
+  falaAnalisador.connect(c.destination);
+  ativo = falaAnalisador;
+  aura.estado = 'falando';
+  fontes.add(fonte);
+  proximoSom = Math.max(c.currentTime,proximoSom);
+  const fim = new Promise(resolve => {
+    fonte.onended = () => { fontes.delete(fonte); fonte.disconnect(); resolve(); };
+  });
+  fonte.start(proximoSom);
+  proximoSom += som.duration;
+  return fim;
+}
+
 function aoQuadro(quadro) {
   const v = rms(quadro);
   if (v > pico) pico = v;
+  if (aprovacao?.fisica) {
+    if (!aprovacao.estalo) aprovacao.estalo = criarDetectorEstalo({taxa,aoDetectar:()=>aprovacao?.responder(true)});
+    aprovacao.estalo.quadro(quadro);
+    return;
+  }
+  if (modo === 'ocupado' && falaAtual && opcoes.chamada && !aprovacao) {
+    if (v > Math.max(.035,piso*4)) sobreposicao.push(quadro);
+    else sobreposicao = [];
+    if (sobreposicao.length >= 3) {
+      const inicio = sobreposicao;
+      cancelarConversa();
+      comecarGravacao({auto:true,seguimento:true});
+      gravacao.pedacos = inicio;
+      gravacao.falou = true;
+      gravacao.inicioFala = performance.now();
+    }
+    return;
+  }
   if (modo === 'gravando') return gravarQuadro(quadro, v);
   if (modo === 'vigia') {
     // Estalo de dedos também chama o Teko (só esperando: falando ou gravando, não conta).
@@ -349,12 +431,12 @@ async function conferirTeko(wav) {
     const bytes = await requisicaoLocal('wake', wav, 'audio/wav');
     avisouServidor = false;
     if (modo !== 'vigia') return;
-    const { wake, rest, text } = JSON.parse(new TextDecoder().decode(bytes));
+    const { wake, rest, text, faixa, falaId } = JSON.parse(new TextDecoder().decode(bytes));
     ouvido = text || '';
     if (!wake) {
       // "Teko" mal ouvido ("Deco, farmar aura"): se o resto é um comando conhecido, vale.
       const comando = comandoComChamadoParecido(text);
-      if (comando) {
+      if (comando && faixa !== 'duvida') {
         ciclo += 1;
         bipe();
         mostrar('você', text);
@@ -367,10 +449,10 @@ async function conferirTeko(wav) {
     ciclo += 1;
     bipe();
     // Comando de uma palavra ("Teko, brochar") também vai direto, sem esperar mais fala.
-    if (rest && (rest.split(/\s+/).length >= 2 || comandoLocal(rest))) {
+    if (rest && (rest.split(/\s+/).length >= 2 || /^parar[.!?]*$/i.test(rest) || comandoLocal(rest))) {
       // "Teko, qual a capital do Maranhão?" -> já é a pergunta.
       mostrar('você', rest);
-      await responder(rest, ciclo);
+      await responder(rest, ciclo, {faixa,falaId});
     } else {
       comecarGravacao({ auto: true });
     }
@@ -399,6 +481,9 @@ function definirEsc(ligado) {
 /** Esc: para a fala, descarta o que está em andamento e volta a esperar "Teko". */
 function cancelarConversa() {
   if (modo !== 'gravando' && modo !== 'ocupado') return definirEsc(false);
+  if (falaAtual) requisicaoLocal('cancelar',{id:falaAtual},'application/json').catch(()=>{});
+  falaAtual = null;
+  sobreposicao = [];
   ciclo += 1; // respostas e falas em andamento deste ciclo são ignoradas
   if (aprovacao) aprovacao.responder(false); // nega a ferramenta que esperava resposta
   pararFala();
@@ -408,7 +493,7 @@ function cancelarConversa() {
   modo = 'parado';
   aura.estado = 'parado';
   definirEsc(false);
-  ajustarMic().then(() => mostrar('teko', 'Conversa cancelada. Diga “Teko” quando precisar.', 2500));
+  ajustarMic().then(() => modo !== 'gravando' && mostrar('teko', 'Conversa cancelada. Diga “Teko” quando precisar.', 2500));
 }
 
 function comecarGravacao({ auto, seguimento = false, aoTerminar = null }) {
@@ -430,9 +515,18 @@ function gravarQuadro(quadro, v) {
   if (!g.auto) return; // ⌥ Espaço: termina quando soltar
   const limiar = Math.max(VAD.inicio, piso * 3);
   if (v > limiar) {
+    if (!g.falou) g.inicioFala = performance.now();
     g.falou = true;
     g.silencio = 0;
   } else if (g.falou) g.silencio += 1;
+  // A primeira janela vai só ao verificador local. A checagem final continua no servidor.
+  if (opcoes.chamada && opcoes.locutor === 'todas' && !g.aoTerminar && !g.conferiu &&
+      g.falou && performance.now() - g.inicioFala > 1400) {
+    g.conferiu = true;
+    requisicaoLocal('inicio', paraWav(g.pedacos,taxa), 'audio/wav').then(bytes => {
+      if (gravacao === g && JSON.parse(new TextDecoder().decode(bytes)).ignorar) cancelarGravacao();
+    }).catch(()=>{}); // a verificação obrigatória continua no fim da fala
+  }
   const dur = performance.now() - g.inicio;
   if ((g.falou && g.silencio >= VAD.fimComando) || dur > VAD.maxComando) terminarGravacao();
   else if (!g.falou && dur > (g.seguimento ? VAD.esperaSeguimento : VAD.esperaComando)) {
@@ -473,8 +567,8 @@ async function terminarGravacao() {
     aura.estado = 'pensando';
     try {
       const bytes = await requisicaoLocal('transcribe', paraWav(g.pedacos, taxa), 'audio/wav');
-      const { text } = JSON.parse(new TextDecoder().decode(bytes));
-      return g.aoTerminar(text || null);
+      const { text, faixa } = JSON.parse(new TextDecoder().decode(bytes));
+      return g.aoTerminar(faixa === 'duvida' ? null : text || null);
     } catch {
       return g.aoTerminar(null);
     }
@@ -485,8 +579,10 @@ async function terminarGravacao() {
   aura.estado = 'pensando';
   mostrar('ouvi', '…');
   try {
-    const bytes = await requisicaoLocal('transcribe', paraWav(g.pedacos, taxa), 'audio/wav');
-    const { text, error } = JSON.parse(new TextDecoder().decode(bytes));
+    const bytes = await requisicaoLocal(g.auto ? 'transcribe' : 'atalho', paraWav(g.pedacos, taxa), 'audio/wav');
+    if (meu !== ciclo) return;
+    const { text, error, ignorar, faixa, falaId } = JSON.parse(new TextDecoder().decode(bytes));
+    if (ignorar) return fim(meu);
     if (error) throw new Error(error);
     if (!text) {
       mostrar('ouvi', 'Não entendi. Fala de novo.', 3000);
@@ -498,7 +594,7 @@ async function terminarGravacao() {
       return fim(meu);
     }
     mostrar('você', pedido);
-    await responder(pedido, meu);
+    await responder(pedido, meu, {faixa,falaId});
   } catch (err) {
     erro(err, meu);
   }
@@ -537,19 +633,34 @@ async function executarComando(cmd, meu) {
   fim(meu);
 }
 
-async function responder(texto, meu) {
+async function responder(texto, meu, {faixa, falaId} = {}) {
+  if (/^(?:te[ck]o[, ]+)?parar[.!?]*$/i.test(texto.trim())) {
+    modo = 'ocupado';
+    return cancelarConversa();
+  }
   const comando = comandoLocal(texto);
-  if (comando) return executarComando(comando, meu);
+  if (comando) {
+    if (faixa === 'duvida') {
+      modo = 'ocupado';
+      definirEsc(true);
+      const ok = await pedirAprovacao({id:'local-'+meu, fisica:true, pergunta:texto},meu);
+      if (!ok || meu !== ciclo) return fim(meu);
+    }
+    return executarComando(comando, meu);
+  }
   definirEsc(true);
   modo = 'ocupado';
   aura.estado = 'pensando';
-  // Em modo ocupado os quadros do microfone são ignorados: ele não ouve a si mesmo.
   try {
-    const resposta = await perguntar(texto, meu);
+    falaAtual = falaId;
+    const chamada = Boolean(opcoes.chamada && falaId && window.__TAURI__?.core?.Channel);
+    const voz = {falaId,chamada};
+    const resposta = await perguntar(texto, meu, voz);
+    if (meu === ciclo) falaAtual = null;
     if (resposta == null || meu !== ciclo) return;
     mostrar('teko', resposta);
     try {
-      await falar(resposta, meu);
+      if (!voz.recebeuAudio) await falar(resposta, meu);
       if (meu === ciclo) mostrar('teko', resposta, 2500);
     } catch (err) {
       // A resposta veio; só a voz falhou. Deixa o texto na tela e explica o porquê.
@@ -568,6 +679,8 @@ async function responder(texto, meu) {
 /** Fim de um turno. Com `seguir` e a escuta ligada, continua a conversa sem pedir "Teko". */
 function fim(meu, seguir = false) {
   if (meu !== ciclo) return;
+  falaAtual = null;
+  sobreposicao = [];
   if (seguir && escuta && mic) {
     modo = 'ocupado'; // segura os quadros do microfone até a fala dele parar de ecoar
     setTimeout(() => {
@@ -582,6 +695,8 @@ function fim(meu, seguir = false) {
 }
 
 function erro(err, meu) {
+  if (meu !== ciclo) return;
+  pararFala();
   const msg = String(err?.message || err);
   mostrar('erro', /Failed to fetch|Load failed|NetworkError/.test(msg) ? 'Teko desligado. Rode npm start.' : msg, 5000);
   fim(meu);
@@ -611,16 +726,25 @@ async function ouvirSimNao(meu) {
 }
 
 async function pedirAprovacao(ev, meu) {
-  const pergunta = perguntaDe(ev);
+  const pergunta = ev.pergunta || perguntaDe(ev);
   return new Promise(async (resolve) => {
     let resolvido = false;
     const responder = (ok) => {
       if (resolvido) return;
       resolvido = true;
+      clearTimeout(timer);
+      avisarIlha('teko-aprovar',null);
       aprovacao = null;
+      if (gravacao?.aoTerminar) cancelarGravacao();
       resolve(ok);
     };
-    aprovacao = { id: ev.id, responder };
+    const timer = setTimeout(()=>responder(false),60000);
+    aprovacao = { id: ev.id, responder, fisica:ev.fisica };
+    avisarIlha('teko-aprovar',{id:ev.id,pergunta});
+    if (ev.fisica) {
+      mostrar('teko',pergunta + ' · confirme por pinça, estalo ou clique na ilha');
+      return;
+    }
     mostrar('teko', `${pergunta}\n(diga sim ou não · pinça confirma)`);
     try { await falar(pergunta, meu); } catch { /* sem voz: a pergunta fica escrita */ }
     if (resolvido || meu !== ciclo) return responder(false);
@@ -638,7 +762,8 @@ async function pedirAprovacao(ev, meu) {
 }
 
 /** Chat em streaming (app nativo): vê pedidos de aprovação no meio da resposta. */
-async function perguntarStream(texto, meu) {
+async function perguntarStream(texto, meu, voz) {
+  let ultimoAudio = null;
   const { invoke, Channel } = window.__TAURI__.core;
   let resposta = '';
   let falha = null;
@@ -649,10 +774,13 @@ async function perguntarStream(texto, meu) {
     let ev;
     try { ev = JSON.parse(dado); } catch { return; }
     if (ev.type === 'meta') sessionId = ev.sessionId;
+    else if (ev.type === 'audio') { voz.recebeuAudio = true; ultimoAudio = audioChamada(ev.delta); }
     else if (ev.type === 'delta') resposta += ev.text;
     else if (ev.type === 'done' && typeof ev.text === 'string') resposta = ev.text;
     else if (ev.type === 'error') falha = ev.message;
     else if (ev.type === 'tool_call' && ev.requiresApproval) {
+      await ultimoAudio;
+      if (meu !== ciclo) return;
       const ok = await pedirAprovacao(ev, meu);
       await invoke('approve_tool', { id: ev.id, approved: ok }).catch((err) => console.warn('[Teko] aprovação:', err));
       mostrar('teko', ok ? 'Fechado, fazendo.' : 'Beleza, não vou fazer.', 2500);
@@ -662,17 +790,18 @@ async function perguntarStream(texto, meu) {
     }
   };
   canal.onmessage = (dado) => { fila = fila.then(() => tratar(dado)); };
-  const corpo = new TextEncoder().encode(JSON.stringify({ text: texto, sessionId, profileId: 'voice' }));
+  const corpo = new TextEncoder().encode(JSON.stringify({ text: texto, sessionId, profileId: 'voice', ...voz }));
   await invoke('chat_stream', { body: Array.from(corpo), onEvent: canal });
   await fila;
+  await ultimoAudio;
   if (meu !== ciclo) return null;
-  if (!resposta && falha) throw new Error(falha);
+  if (falha) throw new Error(falha);
   return resposta;
 }
 
-async function perguntar(texto, meu) {
-  if (window.__TAURI__?.core?.Channel) return perguntarStream(texto, meu);
-  const bytes = await requisicaoLocal('chat', { text: texto, sessionId, profileId: 'voice' }, 'application/json');
+async function perguntar(texto, meu, voz) {
+  if (window.__TAURI__?.core?.Channel) return perguntarStream(texto, meu, voz);
+  const bytes = await requisicaoLocal('chat', { text: texto, sessionId, profileId: 'voice', ...voz }, 'application/json');
   const corpo = new TextDecoder().decode(bytes);
   let buffer = corpo;
   let resposta = '';
@@ -692,7 +821,7 @@ async function perguntar(texto, meu) {
     if (ev.type === 'done' && typeof ev.text === 'string') resposta = ev.text;
     if (ev.type === 'error') falha = ev.message;
   }
-  if (!resposta && falha) throw new Error(falha);
+  if (falha) throw new Error(falha);
   return resposta;
 }
 
@@ -719,7 +848,7 @@ function frases(texto) {
 }
 
 async function gerarFala(trecho) {
-  const bytes = await requisicaoLocal('speak', { text: trecho }, 'application/json');
+  const bytes = await requisicaoLocal('speak', { text: trecho, local:opcoes.chamada }, 'application/json');
   return audio().decodeAudioData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 }
 
@@ -781,6 +910,9 @@ async function falar(texto, meu) {
 }
 
 function pararFala() {
+  proximoSom = 0;
+  for (const f of fontes) { try { f.stop(); } catch {} }
+  fontes.clear();
   if (!tocando) return;
   try { tocando.stop(); } catch { /* já parou */ }
   tocando = null;
@@ -825,6 +957,7 @@ function paraWav(pedacos, taxaOrigem) {
 // ---------- entradas ----------
 
 async function apertou() {
+  if (modo === 'ocupado') cancelarConversa();
   if (modo === 'gravando' && !gravacao?.seguimento) return;
   ciclo += 1;
   modo = 'parado';
@@ -1048,10 +1181,11 @@ function gestoJuntar(maos, agora) {
     // Cruzadas = T, não é juntar.
     if (Math.abs(Math.cos(anguloMao(maos[0]) - anguloMao(maos[1]))) < 0.6) { juntasDesde = 0; return false; }
   }
-  if (!auraLigada || gestosEmT || agora - desligouEm < 1500) { juntasDesde = 0; return false; }
+  if ((!auraLigada && modo !== 'ocupado' && modo !== 'gravando') || gestosEmT || agora - desligouEm < 1500) { juntasDesde = 0; return false; }
   const d = distanciaMaos(maos, agora);
   if (d == null) { juntasDesde = 0; return false; }
   const desligar = () => {
+    cancelarConversa();
     juntasDesde = 0;
     afastadasEm = 0;
     desligouEm = agora;
@@ -1184,7 +1318,7 @@ async function ligarGestosAgora() {
         preview?.classList.toggle('ativa', janelaAberta);
         aura.janelaCamera(janelaAberta);
         // Pinça (polegar encostando no indicador) confirma uma aprovação pendente.
-        if (aprovacao && detectedHands.some((m) => Math.hypot(m[4].x - m[8].x, m[4].y - m[8].y) < 0.045)) {
+        if (aprovacao && detectedHands.length === 1 && detectedHands.some((m) => Math.hypot(m[4].x - m[8].x, m[4].y - m[8].y) < 0.045)) {
           aprovacao.responder(true);
         }
         const agoraGesto = performance.now();
@@ -1219,6 +1353,7 @@ async function ligarGestosAgora() {
         // Depois do T, a janela pra descolar fica aberta 2,5 s desde a última vez que o T foi visto.
         const emJanela = gestosBase != null && now - gestosInicio < 2500;
         const abrirMapa = async () => {
+          if (modo === 'gravando' && !gravacao?.falou) cancelarGravacao();
           aura.formaT(false);
           gestosEmT = false;
           gestosMapaAberto = true;
@@ -1261,7 +1396,13 @@ async function ligarGestosAgora() {
           if (formsT) {
             aura.formaT(true);
             statusGesto('T reconhecido · agora descole as mãos');
-            if (!gestosEmT) mostrar('teko', 'T reconhecido. Descole as mãos para abrir o mapa.', 1800);
+            if (!gestosEmT && modo === 'vigia' && mic) {
+              ciclo += 1;
+              trecho = null;
+              bipe();
+              comecarGravacao({auto:true});
+            }
+            if (!gestosEmT) mostrar('teko', 'T reconhecido. Fale ou descole as mãos para abrir o mapa.', 1800);
             gestosEmT = true;
             // Base = o T mais junto visto; a janela renova enquanto o T continua.
             gestosBase = gestosBase == null || !emJanela ? distance : Math.min(gestosBase, distance);
@@ -1298,6 +1439,9 @@ async function ligarGestosAgora() {
 
 if (window.__TAURI__) {
   const { listen } = window.__TAURI__.event;
+  listen('opcao-voz', ({payload})=>mudarOpcao(payload));
+  listen('confirmacao-voz', ({payload})=>{ if (aprovacao?.id === payload) aprovacao.responder(true); });
+  mudarOpcao();
   listen('falar', ({ payload }) => (payload ? apertou() : soltou()));
   listen('escuta', ({ payload }) => mudarEscuta(Boolean(payload)));
   listen('microfone', ({ payload }) => definirMic(Boolean(payload)));
@@ -1335,6 +1479,7 @@ if (window.__TAURI__) {
   window.__TAURI__.core.invoke('definir_aura', { visivel: auraLigada }).catch(() => {});
   // A ilha abre depois da aura: quando ela avisa que está pronta, manda o estado atual.
   listen('ilha-pronta', () => {
+    avisarIlha('teko-opcoes',opcoes);
     avisarIlha('teko-escuta', escuta);
     avisarIlha('teko-estado', aura.estado);
     avisarIlha('aura-visivel', auraLigada);
@@ -1343,6 +1488,7 @@ if (window.__TAURI__) {
   // Ilha do notch: botão Falar (ouve até você parar) e pedido digitado (mesmo fluxo da voz).
   listen('ilha-falar', async () => {
     if (modo === 'gravando') return terminarGravacao();
+    if (modo === 'ocupado') cancelarConversa();
     ciclo += 1;
     modo = 'parado';
     if (await abrirMic()) comecarGravacao({ auto: true });

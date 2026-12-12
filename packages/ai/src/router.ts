@@ -1,4 +1,6 @@
 import { db, getModel, getProvider, getSetting, safeJson } from './db.js';
+import { REALTIME } from './providers/realtime.js';
+import { cli, contasCli } from './providers/cli.js';
 import { ADAPTERS } from './providers/index.js';
 import { env } from './config.js';
 import { esconderNaConversa, provedorLocal } from './privacy.js';
@@ -7,11 +9,11 @@ import { tokensSince, windowStart } from './usage.js';
 import { createApproval, resolveApproval } from './approvals.js';
 import { modoDoProjeto, precisaAprovar, tetoDaTarefa } from './permissao.js';
 import { criarCheckpoint } from './checkpoint.js';
-import { getTool, executeTool, previewFor, toolsForModel } from './tools/index.js';
+import { getTool, executeTool, previewFor, toolsForModel, sobDemanda } from './tools/index.js';
 import { addUsage, computeCost, type Usage } from './pricing.js';
 import { cacheKey, cacheSettings, getCached, putCached } from './response-cache.js';
 
-const modelTags = (model): string[] => safeJson(model?.tags, []) || [];
+const modelTags = (model): string[] => Array.isArray(model?.tags) ? model.tags : safeJson(model?.tags, []) || [];
 /** Ferramentas já chamadas nesta conversa (pelos resultados com role tool). */
 const toolsUsed = (conversation) => new Set<string>(conversation.filter((m) => m.role === 'tool' && m.name).map((m) => m.name));
 
@@ -50,6 +52,7 @@ export function budgetStatus(modelId) {
 }
 
 export function buildChain({ profileId = 'code', modelId = null }) {
+  if (profileId === 'auto') profileId = 'code';
   const profile = db.prepare('SELECT * FROM profiles WHERE id = ?').get(profileId);
   let chain = profile ? safeJson(profile.chain, []) : [];
   if (modelId) chain = [modelId, ...chain.filter((id) => id !== modelId)];
@@ -124,7 +127,7 @@ function describeError(err) {
   return err.message ? String(err.message).slice(0, 140) : 'falha no provider';
 }
 
-function markFailure(modelId, err) {
+export function markFailure(modelId, err) {
   const now = Date.now();
   let minutes = 2;
   let reason = 'erro';
@@ -197,6 +200,7 @@ function makeQueue() {
 }
 
 async function waitApproval(approval, signal) {
+  if (signal?.aborted) { resolveApproval(approval.id,false); return false; }
   if (!signal) return approval.promise;
   return new Promise((resolve) => {
     const onAbort = () => {
@@ -221,20 +225,25 @@ async function* attemptModel({
   signal,
   timeoutMs,
   maxTokens,
+  voice,
+  onExternalAudio,
 }) {
   const queue = makeQueue();
   const controller = new AbortController();
   const onAbort = () => controller.abort();
+  if (signal?.aborted) onAbort();
   signal?.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => controller.abort(new Error('timeout do provider')), timeoutMs);
 
   // Pra fora do computador, segredos viram marcador antes de sair.
-  const local = provedorLocal(provider);
+  const local = !onExternalAudio && provedorLocal(provider);
   const limpo = local ? { system, mensagens: conversation, n: 0 } : esconderNaConversa(system, conversation);
   if (limpo.n) yield { type: 'redacted', count: limpo.n, providerLabel: provider.label };
 
   let text = '';
   const promise = adapter({
+    voice,
+    onAudio: delta => queue.push({type: 'audio', delta}),
     model: model.model,
     system: limpo.system,
     messages: limpo.mensagens,
@@ -278,13 +287,19 @@ export async function* runChat({
   projectId = null,
   sessionId = null,
   noCache = false,
+  preferCli = false,
+  crossReview = false,
+  chamada = null,
+  confirmarFisicamente = false,
+  economico = false,
+  tentativas = null,
 }) {
   const cfg = getSetting('router', {});
   const activeTools = tools?.length ? tools : null;
 
   // Cache local: só sem ferramentas, porque aí a resposta depende só do que foi enviado.
   const cacheCfg = cacheSettings();
-  const useCache = cacheCfg.enabled && !activeTools;
+  const useCache = cacheCfg.enabled && !activeTools && !chamada;
   const key = useCache ? cacheKey({ profileId, modelId, system, messages }) : null;
   if (key && !noCache) {
     const hit = getCached(key, { ttlHours: cacheCfg.ttlHours });
@@ -306,17 +321,29 @@ export async function* runChat({
     }
   }
 
-  const maxAttempts = Number(cfg.maxAttempts || 6);
+  const maxAttempts = Number(tentativas || cfg.maxAttempts || 6);
   const timeoutMs = Number(cfg.requestTimeoutMs || 180000);
   const maxRounds = Math.max(1, Math.min(Number(cfg.maxToolRounds || 8), 20));
 
   const plan = planRoute({ profileId, modelId });
-  const usable = plan.filter((c) => c.status === 'ready').slice(0, maxAttempts);
+  if (economico && !modelId) {
+    const preco = (c) => Number(c.priceIn ?? Infinity) + Number(c.priceOut ?? Infinity);
+    plan.sort((a,b) => preco(a)-preco(b));
+  }
+  const contas = preferCli ? contasCli(profileId).filter(c => !modelHealth(c.modelId).cooldownUntil && !budgetStatus(c.modelId)) : [];
+  const usable = [...contas, ...plan.filter(c => c.status === 'ready' && (!crossReview || getModel(c.modelId)?.provider_id !== 'anthropic')).slice(0, maxAttempts)];
 
+  if (chamada) {
+    usable.length = 0;
+    const openai = getProvider('openai');
+    if (openai?.enabled && resolveKey(openai) && !budgetStatus('openai/' + REALTIME)) {
+      usable.push({modelId:'openai/' + REALTIME, label:'OpenAI Realtime', status:'ready'});
+    }
+  }
   if (!usable.length) {
     yield {
       type: 'error',
-      message:
+      message: chamada ? 'Chamada indisponível. Confira a chave e o orçamento da OpenAI ou desligue o modo chamada.' :
         'Nenhum modelo disponível na fila. Cadastre uma chave, aguarde o cooldown ou aumente o orçamento.',
       candidates: plan,
     };
@@ -325,9 +352,10 @@ export async function* runChat({
 
   const conversation = messages.map((message) => ({ ...message }));
   const toolLog = [];
+  const carregadas = new Set<string>();
 
   // Modo de permissão do projeto: decide o que roda sem perguntar.
-  const modo = projectPath ? modoDoProjeto(projectId) : 'perguntar';
+  // Consulte o modo em cada ação, inclusive se o usuário acabou de desligar o Total.
   const teto = tetoDaTarefa();
   const inicioTarefa = Date.now();
   let checkpointFeito = false;
@@ -339,7 +367,7 @@ export async function* runChat({
   let totalSaved = 0;
   let totalLatencyMs = 0;
   let fullText = '';
-  let last = null;
+  const porModelo = new Map();
 
   while (rounds <= maxRounds) {
     if (signal?.aborted) {
@@ -357,9 +385,10 @@ export async function* runChat({
       return;
     }
 
-    const model = getModel(candidate.modelId);
-    const provider = getProvider(model.provider_id);
-    const adapter = ADAPTERS[provider.kind];
+    const conta = contas.some(c => c === candidate);
+    const model = chamada ? {id:candidate.modelId, label:candidate.label, model:REALTIME, provider_id:'openai'} : conta ? { id: candidate.modelId, label: candidate.label, model: candidate.modelId.slice(4), provider_id: candidate.modelId } : getModel(candidate.modelId);
+    const provider = conta ? { id: model.id, label: model.label, kind: 'cli' } : getProvider(model.provider_id);
+    const adapter = chamada?.adapter ?? (conta ? cli : ADAPTERS[provider.kind]);
 
     if (!adapter) {
       markFailure(model.id, new Error(`adapter "${provider.kind}" não implementado`));
@@ -380,19 +409,23 @@ export async function* runChat({
       label: model.label,
       providerId: provider.id,
       providerLabel: provider.label,
-      order: candidate.order,
+      order: modelIndex + 1,
       round: rounds + 1,
       tools: Boolean(activeTools),
     };
 
     const startedAt = Date.now();
+    const permitidas = toolsForModel(activeTools, modelTags(model), toolsUsed(conversation));
+    const oferecidas = sobDemanda(permitidas, carregadas);
     const outcome = yield* attemptModel({
       model,
       provider,
       adapter,
       conversation,
       system,
-      tools: toolsForModel(activeTools, modelTags(model), toolsUsed(conversation)),
+      tools: oferecidas,
+      voice: profileId === 'voice',
+      onExternalAudio: Boolean(chamada),
       signal,
       timeoutMs,
       maxTokens,
@@ -403,6 +436,7 @@ export async function* runChat({
         yield { type: 'aborted' };
         return;
       }
+      if (chamada) { yield {type:'error', message:outcome.error.message}; return; }
       // Recusa depende do conteúdo, não da saúde do modelo: tenta o próximo sem cooldown.
       if (outcome.error?.code !== 'refusal') markFailure(model.id, outcome.error);
       yield {
@@ -418,13 +452,19 @@ export async function* runChat({
     }
 
     clearHealth(model.id);
-    totalLatencyMs += Date.now() - startedAt;
+    const latency = Date.now() - startedAt;
+    totalLatencyMs += latency;
     totalUsage = addUsage(totalUsage, outcome);
     const price = computeCost(model, provider.id, outcome);
-    totalCost += price.cost;
+    totalCost += outcome.cost ?? price.cost;
     totalSaved += price.saved;
     if (outcome.text) fullText += (fullText ? '\n\n' : '') + outcome.text;
-    last = { model, provider };
+    const anterior = porModelo.get(model.id);
+    porModelo.set(model.id, {
+      modelId:model.id, providerId:provider.id,
+      usage:{...addUsage(anterior?.usage || {},outcome),latencyMs:(anterior?.usage.latencyMs || 0)+latency},
+      cost:(anterior?.cost || 0)+(outcome.cost ?? price.cost), saved:(anterior?.saved || 0)+price.saved,
+    });
 
     const calls = outcome.toolCalls || [];
     if (!calls.length) {
@@ -446,6 +486,7 @@ export async function* runChat({
         label: model.label,
         usage: { ...totalUsage, latencyMs: totalLatencyMs },
         cost: totalCost,
+        byModel: [...porModelo.values()],
         saved: totalSaved,
         text: fullText,
         tools: toolLog,
@@ -466,7 +507,15 @@ export async function* runChat({
         return;
       }
 
-      const tool = getTool(call.name);
+      if (call.name === 'load_tools' && oferecidas?.some(t=>t.name === 'load_tools')) {
+        const nomes = Array.isArray(call.args?.names) ? call.args.names : [];
+        const novas = permitidas.filter(t=>nomes.includes(t.name)).map(t=>t.name);
+        for (const nome of novas) carregadas.add(nome);
+        conversation.push({role:'tool',toolCallId:call.id,name:call.name,
+          content:novas.length ? 'Disponíveis agora: ' + novas.join(', ') : 'Nenhuma ferramenta disponível com esses nomes.'});
+        continue;
+      }
+      const tool = oferecidas?.some(t => t.name === call.name) && getTool(call.name);
       if (!tool) {
         conversation.push({
           role: 'tool',
@@ -477,6 +526,7 @@ export async function* runChat({
         continue;
       }
 
+      const modo = projectPath ? modoDoProjeto(projectId) : 'perguntar';
       const args = call.args && typeof call.args === 'object' ? call.args : {};
       // Desfazer mostra os arquivos de verdade que vão voltar, não só a quantidade.
       const desfazendo = call.name === 'undo_changes' ? previaDesfazer({ sessionId, root: projectPath, n: args?.n || 1 }) : null;
@@ -493,7 +543,8 @@ export async function* runChat({
         return;
       }
 
-      const perguntar = precisaAprovar(tool, args, modo);
+      const fisica = confirmarFisicamente && (tool.requiresApproval || tool.name === 'open_app');
+      const perguntar = fisica || precisaAprovar(tool, args, modo);
       const approval = perguntar
         ? createApproval({ sessionId, tool: call.name, args, preview })
         : null;
@@ -518,6 +569,7 @@ export async function* runChat({
         args,
         preview,
         requiresApproval: Boolean(approval),
+        fisica,
         auto: !approval && Boolean(tool.requiresApproval),
         modo,
       };
@@ -533,8 +585,9 @@ export async function* runChat({
         }
       }
 
+      if (signal?.aborted) { yield {type:'aborted'}; return; }
       yield { type: 'tool_running', id: eventId, callId: call.id, name: call.name };
-      const result: any = await executeTool(call.name, args, { root: projectPath, projectId, sessionId });
+      const result: any = await executeTool(call.name, args, { root: projectPath, projectId, sessionId, signal });
       const output = String(result.output || '');
       const forModel = output.slice(0, 12000);
 

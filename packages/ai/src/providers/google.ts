@@ -1,7 +1,7 @@
 import { sseData, toProviderError } from './http.js';
 import { toGoogle, toolSchemas } from './format.js';
 
-export async function google({ model, system, messages, maxTokens, apiKey, baseUrl, signal, onDelta, tools }) {
+export async function google({ model, system, messages, maxTokens, apiKey, baseUrl, signal, onDelta, tools, voice = false }) {
   const url =
     `${baseUrl.replace(/\/$/, '')}/v1beta/models/${encodeURIComponent(model)}` +
     `:streamGenerateContent?alt=sse`;
@@ -10,6 +10,8 @@ export async function google({ model, system, messages, maxTokens, apiKey, baseU
     contents: toGoogle(messages, system),
     generationConfig: { maxOutputTokens: maxTokens || 4096 },
   };
+  if (voice && model.includes('flash')) body.generationConfig.thinkingConfig = model.includes('2.5')
+    ? {thinkingBudget: 0} : {thinkingLevel: 'minimal'};
   if (system) body.systemInstruction = { parts: [{ text: system }] };
   if (tools?.length) body.tools = toolSchemas(tools).google;
 

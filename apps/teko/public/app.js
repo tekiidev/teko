@@ -14,7 +14,7 @@ const state = {
     sessionId: null,
     messages: [],
     streaming: false,
-    profileId: 'code',
+    profileId: 'auto',
     modelId: '',
     projectId: null,
     status: '',
@@ -1032,7 +1032,7 @@ async function mountContextMap() {
 /* ---------------- chat ---------------- */
 
 function profileOptions(selected) {
-  return state.data.profiles
+  return '<option value="auto"' + (selected === 'auto' ? ' selected' : '') + '>Automático por tarefa</option>' + state.data.profiles
     .map((p) => `<option value="${esc(p.id)}" ${p.id === selected ? 'selected' : ''}>${esc(p.label)}</option>`)
     .join('');
 }
@@ -1172,6 +1172,14 @@ function updateSendBtn() {
 async function updateRouteChip() {
   const chip = $('#route-chip');
   if (!chip) return;
+  if (state.chat.profileId === 'auto' && !state.chat.modelId) {
+    chip.className = 'chip accent';
+    chip.textContent = 'Automático por tarefa';
+    chip.title = 'A escolha aparece na resposta.';
+    const hint = $('#composer-hint');
+    if (hint) hint.textContent = 'Modelo escolhido ao enviar';
+    return;
+  }
   try {
     const plan = await api(`/api/route?profileId=${encodeURIComponent(state.chat.profileId)}${state.chat.modelId ? `&modelId=${encodeURIComponent(state.chat.modelId)}` : ''}`);
     const ready = plan.filter((p) => p.status === 'ready');
@@ -1221,7 +1229,7 @@ async function openSession(id) {
       cacheHit: Boolean(m.meta?.cacheHit),
       usage: m.input_tokens || m.output_tokens ? { inputTokens: m.input_tokens, outputTokens: m.output_tokens } : null,
       cost: m.cost,
-      notes: [],
+      notes: m.meta?.reason ? [m.meta.reason] : [],
       tools: (m.meta?.tools || []).map((t) =>
         t.status === 'pending' ? { ...t, status: 'expired' }
         : t.status === 'running' ? { ...t, status: 'interrupted' }
@@ -1374,6 +1382,7 @@ async function sendMessage() {
         if (ev.type === 'meta' && ev.sessionId) {
           state.chat.sessionId = ev.sessionId;
         }
+        if (ev.type === 'route') assistant.notes.push(ev.reason);
         if (ev.type === 'attempt') {
           assistant.model = ev.label;
           assistant.notes.push(`→ ${ev.label}`);

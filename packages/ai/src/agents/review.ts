@@ -1,3 +1,4 @@
+import { contasCli } from '../providers/cli.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -72,12 +73,13 @@ export async function pickReviewer() {
 
 export async function reviewDiff({ task, diff, sessionId = null, projectId = null }) {
   const modelId = await pickReviewer();
-  if (!modelId) return { skipped: 'nenhum revisor de outra empresa disponível (coloque uma chave OpenAI ou Google)' };
+  const preferCli = !process.env.TEKO_REVIEWER && contasCli('review').length > 0;
+  if (!modelId && !preferCli) return { skipped: 'nenhum revisor de outra empresa disponível (coloque uma chave OpenAI ou Google)' };
   const { runChat } = await import('../router.js');
   const { recordUsage } = await import('../usage.js');
   const conteudo = `TAREFA:\n${task}\n\nMUDANÇAS (diff):\n${diff || '(nenhuma mudança)'}`;
   let done = null;
-  for await (const ev of runChat({ profileId: 'review', modelId, system: REVIEW_SYSTEM, messages: [{ role: 'user', content: conteudo }], noCache: true, maxTokens: 8000 })) {
+  for await (const ev of runChat({ profileId: 'review', modelId, preferCli, crossReview: true, system: REVIEW_SYSTEM, messages: [{ role: 'user', content: conteudo }], noCache: true, maxTokens: 8000 })) {
     if (ev.type === 'done') done = ev;
   }
   if (!done) return { skipped: 'o revisor não respondeu' };

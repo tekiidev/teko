@@ -329,6 +329,7 @@ ensureColumns('usage_events', {
   cache_write_tokens: 'INTEGER NOT NULL DEFAULT 0',
   latency_ms: 'INTEGER',
   saved: 'REAL NOT NULL DEFAULT 0',
+  saved_tokens: 'INTEGER NOT NULL DEFAULT 0',
 });
 
 ensureProviders();
