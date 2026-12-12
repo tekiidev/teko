@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { db, newId, nowIso } from '../src/db.ts';
-import { ConfirmacaoNecessaria, definirModo, modoDoProjeto, precisaAprovar, projetosEmTotal, publica } from '../src/permissao.ts';
+import { ConfirmacaoNecessaria, definirModo, desligarTotal, modoDoProjeto, precisaAprovar, projetosEmTotal, publica } from '../src/permissao.ts';
 
 const id = newId('prj');
 db.prepare('INSERT INTO projects (id, name, slug, created_at) VALUES (?, ?, ?, ?)').run(id, 'Permissão', `perm-${id}`, nowIso());
@@ -51,4 +51,13 @@ test('voltar pra perguntar desliga o total', () => {
   assert.equal(modoDoProjeto(id), 'perguntar');
   assert.deepEqual(projetosEmTotal(), []);
   assert.throws(() => definirModo(id, 'tudo' as any), /modo inválido/);
+});
+
+test('desligar o total volta pro modo salvo', () => {
+  definirModo(id, 'automatico');
+  definirModo(id, 'total', { confirmado: true });
+  assert.deepEqual(desligarTotal(), [id]);
+  assert.equal(modoDoProjeto(id), 'automatico');
+  assert.deepEqual(projetosEmTotal(), []);
+  assert.deepEqual(desligarTotal(), []);
 });

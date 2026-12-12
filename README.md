@@ -306,7 +306,7 @@ Com um projeto que tem caminho local, o modelo ganha estas ferramentas (mais `op
 
 ### Modos de permissão
 
-Cada projeto escolhe quanto os agentes fazem sem perguntar (`/permissao` no terminal):
+Cada projeto escolhe quanto os agentes fazem sem perguntar: `/permissao` no terminal, o seletor ao lado do projeto no chat ou o card **Permissão dos agentes** em Projetos (que também mostra o checkpoint e volta a pasta pra antes da tarefa):
 
 | Modo | O que roda sem perguntar |
 | --- | --- |
@@ -315,6 +315,8 @@ Cada projeto escolhe quanto os agentes fazem sem perguntar (`/permissao` no term
 | **Total** | tudo, até fechar o Teko (liga só com confirmação) |
 
 Em qualquer modo continuam valendo: checkpoint do projeto no git antes da primeira alteração sem pergunta (`/desfazer tudo` volta; não mexe no seu índice nem nas branches), bloqueio de comando destrutivo, de arquivo de segredo e de caminho fora do projeto, aprovação pra publicar (`git push`, `npm publish`, deploy) e teto por tarefa (`TEKO_TAREFA_MAX_USD`, padrão US$ 2; `TEKO_TAREFA_MAX_MIN`, padrão 30).
+
+Com o Total ligado em qualquer projeto, dá pra ver e desligar de três lugares: selo vermelho no topo do painel, LED vermelho na ilha do notch (com botão de desligar ao passar o mouse) e o primeiro item do menu da barra. Desligar volta cada projeto pro modo salvo (`POST /api/permissao/desligar`).
 
 ## Maestro: Teko delega pro Claude Code
 

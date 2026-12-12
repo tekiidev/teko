@@ -4,6 +4,7 @@
 
 use std::sync::Mutex;
 use std::time::Duration;
+use tauri::menu::MenuItem;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// Janela maior que a pílula: o espaço sobrando é transparente e o mouse passa por ele.
@@ -151,4 +152,74 @@ pub fn ilha_info(info: tauri::State<'_, InfoIlha>) -> InfoIlha {
 #[tauri::command]
 pub fn ilha_area(area: tauri::State<'_, AreaIlha>, largura: f64, altura: f64) {
     *area.0.lock().unwrap() = (largura.clamp(0.0, LARGURA), altura.clamp(0.0, ALTURA));
+}
+
+/// Modo Total ligado em algum projeto, e o item do menu da barra que desliga.
+#[derive(Default)]
+pub struct ModoTotal {
+    pub ligado: std::sync::atomic::AtomicBool,
+    pub item: Mutex<Option<MenuItem<tauri::Wry>>>,
+}
+
+async fn consultar_total() -> Option<bool> {
+    let texto = reqwest::Client::new()
+        .get("http://127.0.0.1:4780/api/permissao")
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .ok()?
+        .text()
+        .await
+        .ok()?;
+    let json: serde_json::Value = serde_json::from_str(&texto).ok()?;
+    json.get("total")?.as_bool()
+}
+
+/// Aplica o estado: LED vermelho na ilha e o item do menu ativo só com o Total ligado.
+fn aplicar_total(app: &AppHandle, total: bool) {
+    let estado = app.state::<ModoTotal>();
+    estado.ligado.store(total, std::sync::atomic::Ordering::Relaxed);
+    if let Some(item) = estado.item.lock().unwrap().as_ref() {
+        let _ = item.set_enabled(total);
+        let _ = item.set_text(if total { "● Modo Total ligado: desligar" } else { "Modo Total desligado" });
+    }
+    let _ = app.emit("teko-total", total);
+}
+
+/// O Total pode ser ligado no painel ou na CLI: confere o servidor a cada 3 s e avisa
+/// só quando muda. Servidor fora do ar conta como desligado (o modo não sobrevive ao processo).
+pub fn vigiar_total(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut antes: Option<bool> = None;
+        loop {
+            let agora = tauri::async_runtime::block_on(consultar_total()).unwrap_or(false);
+            if antes != Some(agora) {
+                antes = Some(agora);
+                aplicar_total(&app, agora);
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    });
+}
+
+/// Desliga o Total de todos os projetos (botão da ilha e item do menu).
+#[tauri::command]
+pub async fn desligar_total(app: AppHandle) -> Result<(), String> {
+    let resposta = reqwest::Client::new()
+        .post("http://127.0.0.1:4780/api/permissao/desligar")
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|err| format!("servidor fora do ar: {err}"))?;
+    if !resposta.status().is_success() {
+        return Err(format!("servidor respondeu HTTP {}", resposta.status()));
+    }
+    aplicar_total(&app, false);
+    Ok(())
+}
+
+/// A ilha abre depois do vigia: pede o estado atual pra não esperar a próxima mudança.
+#[tauri::command]
+pub fn ilha_total(estado: tauri::State<'_, ModoTotal>) -> bool {
+    estado.ligado.load(std::sync::atomic::Ordering::Relaxed)
 }

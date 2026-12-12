@@ -3,6 +3,7 @@
 //   você falando -> LED azul contornando, mais forte quanto mais alto
 //   pensando     -> brilho correndo na borda e três pontos
 //   Teko falando -> barras seguindo a voz dele
+//   modo Total   -> LED vermelho fixo (agentes agindo sem perguntar em algum projeto)
 // Com o mouse em cima abre o painel: falar, mapa, parar e um campo pra pedir digitando.
 // Quem conversa de verdade é a aura (voz.js); a ilha só espelha o estado e manda pedidos.
 
@@ -25,10 +26,11 @@ let apagarLegenda = 0;
 let fecharPainel = 0;
 let volume = 0;
 let zerarVolume = 0;
+let total = false;
 
 function tamanho() {
   const base = notch.tem ? notch.largura : 160;
-  if (aberta) return { w: Math.max(LARGURA_PAINEL, base + 40), h: notch.altura + 142 + Math.min(40, document.getElementById('origens').scrollHeight) };
+  if (aberta) return { w: Math.max(LARGURA_PAINEL, base + 40), h: notch.altura + 142 + (total ? 38 : 0) + Math.min(40, document.getElementById('origens').scrollHeight) };
   if (estado !== 'parado' || temLegenda || gesto) {
     const extra = temLegenda ? Math.min(110, legenda.scrollHeight + 2) : 0;
     return { w: Math.max(base + 100, LARGURA_ATIVA), h: notch.altura + extra };
@@ -36,6 +38,8 @@ function tamanho() {
   // Parada: um pouco menor que o notch, escondida inteira atrás dele. Em tela LCD o preto
   // da tela é mais claro que o notch físico; assim nenhuma borda aparece em volta.
   // Sem notch, uma faixa fina pra achar com o mouse.
+  // No modo Total ela sai um pouco do notch: o ponto vermelho tem que aparecer.
+  if (total) return notch.tem ? { w: base + 56, h: notch.altura } : { w: base, h: 10 };
   return notch.tem ? { w: base - 8, h: notch.altura - 3 } : { w: base, h: 8 };
 }
 
@@ -44,6 +48,7 @@ function redesenhar() {
   ilha.classList.toggle('ativa', estado !== 'parado');
   ilha.classList.toggle('com-legenda', temLegenda && !aberta);
   ilha.classList.toggle('aberta', aberta);
+  ilha.classList.toggle('total', total);
   const { w, h } = tamanho();
   ilha.style.width = `${w}px`;
   ilha.style.height = `${h}px`;
@@ -180,12 +185,16 @@ listen('aura-visivel', ({ payload }) => {
   botao.classList.toggle('ligado', Boolean(payload));
   botao.setAttribute('aria-pressed', String(Boolean(payload)));
 });
+// Modo Total: o Rust confere o servidor e avisa quando muda.
+listen('teko-total', ({ payload }) => { total = Boolean(payload); redesenhar(); });
+document.getElementById('desligar-total').onclick = () => invoke('desligar_total').catch(() => {});
 document.getElementById('enviar').onclick = enviar;
 pedido.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { pedido.value = ''; abrir(false); return; }
   if (e.key === 'Enter') enviar();
 });
 
+total = Boolean(await invoke('ilha_total').catch(() => false));
 const info = await invoke('ilha_info').catch(() => null);
 if (info) notch = { tem: Boolean(info.tem_notch), largura: Math.round(info.largura), altura: Math.round(info.altura) };
 document.documentElement.style.setProperty('--notch-h', `${notch.altura}px`);

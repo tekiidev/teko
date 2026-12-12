@@ -3761,6 +3761,7 @@ dependencies = [
  "objc2-foundation",
  "reqwest",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

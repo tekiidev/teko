@@ -591,3 +591,34 @@ body::before {
 }
 .map-cursor { --dwell: 0; background: conic-gradient(var(--accent) calc(var(--dwell) * 360deg), transparent 0); }
 .map-cursor.pinca { left: -6px; top: -6px; width: 12px; height: 12px; background: var(--accent); }
+
+/* ---------- permissão ---------- */
+.total-badge {
+  display: inline-flex; align-items: center; gap: 8px;
+  font: 600 11px var(--mono); letter-spacing: .04em; text-transform: uppercase;
+  color: var(--red); background: rgba(255,95,109,0.1); border: 1px solid rgba(255,95,109,0.45);
+  border-radius: 999px; padding: 5px 12px; cursor: pointer;
+}
+.total-badge[hidden] { display: none; }
+.total-badge:hover { background: rgba(255,95,109,0.2); }
+.total-badge i { width: 7px; height: 7px; border-radius: 50%; background: var(--red); box-shadow: 0 0 8px var(--red); animation: pulso-total 1.6s ease-in-out infinite; }
+@keyframes pulso-total { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .total-badge i { animation: none; } }
+
+#perm-select.perm-auto { color: var(--amber); border-color: rgba(255,176,32,0.45); }
+#perm-select.perm-total { color: var(--red); border-color: rgba(255,95,109,0.55); }
+
+.perm-modos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.perm-modo {
+  text-align: left; display: flex; flex-direction: column; gap: 4px; cursor: pointer;
+  background: var(--panel-2); border: 1px solid var(--line-2); border-radius: var(--radius);
+  padding: 10px 12px; color: var(--muted); font: inherit; font-size: 12px; line-height: 1.4;
+}
+.perm-modo b { color: var(--text); font-size: 13px; }
+.perm-modo:hover { border-color: var(--accent); }
+.perm-modo.on { border-color: var(--accent); background: var(--accent-soft); }
+.perm-modo.on.automatico { border-color: var(--amber); background: rgba(255,176,32,0.08); }
+.perm-modo.on.total { border-color: var(--red); background: rgba(255,95,109,0.08); }
+.perm-modo.on.total b { color: var(--red); }
+.perm-mudancas { margin: 8px 0 0; max-height: 180px; overflow: auto; font: 11px/1.5 var(--mono); color: var(--muted); background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; }
+@media (max-width: 760px) { .perm-modos { grid-template-columns: 1fr; } }

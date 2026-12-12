@@ -18,7 +18,7 @@ import {
 } from '@teko/ai/db';
 import { usageSummary } from '@teko/ai/usage';
 import { runChat, planRoute, modelHealth, budgetStatus, resolveKey } from '@teko/ai/router';
-import { ConfirmacaoNecessaria, MODOS, definirModo, modoDoProjeto, projetosEmTotal } from '@teko/ai/permissao';
+import { ConfirmacaoNecessaria, MODOS, definirModo, desligarTotal, modoDoProjeto, projetosEmTotal } from '@teko/ai/permissao';
 import { previaCheckpoint, ultimoCheckpoint, voltarCheckpoint } from '@teko/ai/checkpoint';
 import { cacheSettings, cacheStats, clearCache, pruneCache } from '@teko/ai/response-cache';
 import { compressionSettings } from '@teko/ai/compress';
@@ -669,9 +669,13 @@ async function dispatch(req, res) {
   }
 
   // Algum projeto no modo total? (a ilha acende o LED vermelho)
-  if (resource === 'permissao' && method === 'GET') {
+  if (resource === 'permissao' && !id && method === 'GET') {
     const total = projetosEmTotal();
     return json(res, 200, { total: total.length > 0, projetos: total });
+  }
+  // Desliga o total de todos os projetos (ilha, menu da barra e selo do painel).
+  if (resource === 'permissao' && id === 'desligar' && method === 'POST') {
+    return json(res, 200, { desligados: desligarTotal() });
   }
 
   if (resource === 'projects' && id && sub === 'permissao') {
