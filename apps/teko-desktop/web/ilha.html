@@ -98,6 +98,10 @@
     #ilha.aberta #legenda { display: none; }
     @keyframes entrar { to { opacity: 1; transform: none; } }
     .acoes { display: flex; gap: 8px; justify-content: center; }
+    .voz-opcoes { display:flex; justify-content:center; gap:5px; }
+    .voz-opcoes button { background:#121e2c; color:var(--gelo); font:inherit; font-size:11px; padding:6px; border:1px solid var(--linha); border-radius:8px; cursor:pointer; }
+    .voz-opcoes button[aria-pressed=true] { color:var(--ciano); border-color:var(--azul); }
+    #confirmar-voz { color:var(--ciano); max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .botao {
       width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--linha);
       background: rgba(46, 155, 255, .07); color: var(--gelo); cursor: pointer;
@@ -202,6 +206,12 @@
         <button class="botao" id="cancelar" type="button" aria-label="Parar" title="Parar (Esc)"><svg><use href="#i-parar"/></svg></button>
         <button class="botao ligado" id="aura" type="button" aria-label="Mostrar ou esconder a aura" aria-pressed="true" title="Aura na tela"><svg><use href="#i-aura"/></svg></button>
       </div>
+      <div class="voz-opcoes">
+        <button id="chamada" aria-pressed="true">Modo chamada</button>
+        <button id="locutor" aria-pressed="false" title="Alternar entre todas as falas, só ações de risco e desligado">Vozes · todas</button>
+        <button id="apagar-vozes" title="Apagar vozes cadastradas">Apagar vozes</button>
+      </div>
+      <div class="voz-opcoes" id="aprovacao" style="display:none"><button id="confirmar-voz"></button></div>
       <button id="desligar-total" type="button" title="Volta cada projeto pro modo salvo (Perguntar ou Automático)"><span class="led-total"></span>Modo Total ligado · desligar</button>
       <div class="campo">
         <input id="pedido" type="text" placeholder="Peça algo ao Teko" autocomplete="off" spellcheck="false" />

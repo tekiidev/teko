@@ -90,6 +90,8 @@ export async function* runTurn({
   modelId = null,
   noCache = false,
   signal = null,
+  chamada = null,
+  confirmarFisicamente = false,
   onWarn = (scope, message) => console.error(`[${scope}]`, message),
 }) {
   const session = getOrCreateSession({ sessionId, projectId, profileId: requestedProfile, title: text });
@@ -182,6 +184,8 @@ export async function* runTurn({
       projectPath,
       projectId: session.project_id,
       preferCli: !modelId,
+      chamada,
+      confirmarFisicamente,
       sessionId: session.id,
       noCache,
     })) {
@@ -195,7 +199,7 @@ export async function* runTurn({
     }
   } catch (err) {
     yield { type: 'error', message: String(err.message || err) };
-  }
+  } finally { chamada?.close(); }
 
   if (final) {
     const cost = final.cost || 0;

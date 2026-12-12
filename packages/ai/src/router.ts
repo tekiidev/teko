@@ -1,4 +1,5 @@
 import { db, getModel, getProvider, getSetting, safeJson } from './db.js';
+import { REALTIME } from './providers/realtime.js';
 import { cli, contasCli } from './providers/cli.js';
 import { ADAPTERS } from './providers/index.js';
 import { env } from './config.js';
@@ -198,6 +199,7 @@ function makeQueue() {
 }
 
 async function waitApproval(approval, signal) {
+  if (signal?.aborted) { resolveApproval(approval.id,false); return false; }
   if (!signal) return approval.promise;
   return new Promise((resolve) => {
     const onAbort = () => {
@@ -222,6 +224,7 @@ async function* attemptModel({
   signal,
   timeoutMs,
   maxTokens,
+  voice,
 }) {
   const queue = makeQueue();
   const controller = new AbortController();
@@ -236,6 +239,8 @@ async function* attemptModel({
 
   let text = '';
   const promise = adapter({
+    voice,
+    onAudio: delta => queue.push({type: 'audio', delta}),
     model: model.model,
     system: limpo.system,
     messages: limpo.mensagens,
@@ -281,13 +286,15 @@ export async function* runChat({
   noCache = false,
   preferCli = false,
   crossReview = false,
+  chamada = null,
+  confirmarFisicamente = false,
 }) {
   const cfg = getSetting('router', {});
   const activeTools = tools?.length ? tools : null;
 
   // Cache local: só sem ferramentas, porque aí a resposta depende só do que foi enviado.
   const cacheCfg = cacheSettings();
-  const useCache = cacheCfg.enabled && !activeTools;
+  const useCache = cacheCfg.enabled && !activeTools && !chamada;
   const key = useCache ? cacheKey({ profileId, modelId, system, messages }) : null;
   if (key && !noCache) {
     const hit = getCached(key, { ttlHours: cacheCfg.ttlHours });
@@ -317,6 +324,13 @@ export async function* runChat({
   const contas = preferCli ? contasCli(profileId).filter(c => !modelHealth(c.modelId).cooldownUntil && !budgetStatus(c.modelId)) : [];
   const usable = [...contas, ...plan.filter(c => c.status === 'ready' && (!crossReview || getModel(c.modelId)?.provider_id !== 'anthropic')).slice(0, maxAttempts)];
 
+  if (chamada) {
+    usable.length = 0;
+    const openai = getProvider('openai');
+    if (openai?.enabled && resolveKey(openai) && !budgetStatus('openai/' + REALTIME)) {
+      usable.push({modelId:'openai/' + REALTIME, label:'OpenAI Realtime', status:'ready'});
+    }
+  }
   if (!usable.length) {
     yield {
       type: 'error',
@@ -362,9 +376,9 @@ export async function* runChat({
     }
 
     const conta = contas.includes(candidate as any);
-    const model = conta ? { id: candidate.modelId, label: candidate.label, model: candidate.modelId.slice(4), provider_id: candidate.modelId } : getModel(candidate.modelId);
+    const model = chamada ? {id:candidate.modelId, label:candidate.label, model:REALTIME, provider_id:'openai'} : conta ? { id: candidate.modelId, label: candidate.label, model: candidate.modelId.slice(4), provider_id: candidate.modelId } : getModel(candidate.modelId);
     const provider = conta ? { id: model.id, label: model.label, kind: 'cli' } : getProvider(model.provider_id);
-    const adapter = conta ? cli : ADAPTERS[provider.kind];
+    const adapter = chamada?.adapter ?? (conta ? cli : ADAPTERS[provider.kind]);
 
     if (!adapter) {
       markFailure(model.id, new Error(`adapter "${provider.kind}" não implementado`));
@@ -399,6 +413,7 @@ export async function* runChat({
       conversation,
       system,
       tools: oferecidas,
+      voice: profileId === 'voice',
       signal,
       timeoutMs,
       maxTokens,
@@ -409,6 +424,7 @@ export async function* runChat({
         yield { type: 'aborted' };
         return;
       }
+      if (chamada) { yield {type:'error', message:outcome.error.message}; return; }
       // Recusa depende do conteúdo, não da saúde do modelo: tenta o próximo sem cooldown.
       if (outcome.error?.code !== 'refusal') markFailure(model.id, outcome.error);
       yield {
@@ -427,7 +443,7 @@ export async function* runChat({
     totalLatencyMs += Date.now() - startedAt;
     totalUsage = addUsage(totalUsage, outcome);
     const price = computeCost(model, provider.id, outcome);
-    totalCost += price.cost;
+    totalCost += outcome.cost ?? price.cost;
     totalSaved += price.saved;
     if (outcome.text) fullText += (fullText ? '\n\n' : '') + outcome.text;
     last = { model, provider };
@@ -499,7 +515,8 @@ export async function* runChat({
         return;
       }
 
-      const perguntar = precisaAprovar(tool, args, modo);
+      const fisica = confirmarFisicamente && (tool.requiresApproval || tool.name === 'open_app');
+      const perguntar = fisica || precisaAprovar(tool, args, modo);
       const approval = perguntar
         ? createApproval({ sessionId, tool: call.name, args, preview })
         : null;
@@ -524,6 +541,7 @@ export async function* runChat({
         args,
         preview,
         requiresApproval: Boolean(approval),
+        fisica,
         auto: !approval && Boolean(tool.requiresApproval),
         modo,
       };
@@ -539,6 +557,7 @@ export async function* runChat({
         }
       }
 
+      if (signal?.aborted) { yield {type:'aborted'}; return; }
       yield { type: 'tool_running', id: eventId, callId: call.id, name: call.name };
       const result: any = await executeTool(call.name, args, { root: projectPath, projectId, sessionId });
       const output = String(result.output || '');

@@ -10,7 +10,7 @@ mod servicos;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{PermissionKind, PermissionResponse};
-use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Listener, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
@@ -58,6 +58,9 @@ fn sair_teko(app: tauri::AppHandle) {
 #[tauri::command]
 async fn voice_local_request(action: String, body: Vec<u8>) -> Result<Vec<u8>, String> {
     let (path, content_type) = match action.as_str() {
+        "opcoes" => ("/api/voice/opcoes", "application/json"),
+        "cancelar" => ("/api/voice/cancelar", "application/json"),
+        "atalho" => ("/api/voice/atalho", "audio/wav"),
         "wake" => ("/api/voice/wake", "audio/wav"),
         "transcribe" => ("/api/voice/transcribe", "audio/wav"),
         "chat" => ("/api/chat", "application/json"),
@@ -385,7 +388,18 @@ fn main() {
             let total = MenuItem::with_id(app, "total", "Modo Total desligado", false, None::<&str>)?;
             *app.state::<ilha::ModoTotal>().item.lock().unwrap() = Some(total.clone());
             ilha::vigiar_total(app.handle().clone());
-            let menu = Menu::with_items(app, &[&total, &microfone, &escuta, &estalo, &mapa, &gestos, &ilha_item, &aura_item, &centralizar, &junto, &dica, &sair])?;
+            let chamada = CheckMenuItem::with_id(app, "chamada", "Modo chamada", true, true, None::<&str>)?;
+            let locutor = CheckMenuItem::with_id(app, "locutor", "Só vozes cadastradas", true, false, None::<&str>)?;
+            let risco = CheckMenuItem::with_id(app, "risco", "Verificar só ações de risco", true, false, None::<&str>)?;
+            let apagar = MenuItem::with_id(app, "apagar-vozes", "Apagar vozes cadastradas…", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&total, &chamada, &locutor, &risco, &apagar, &microfone, &escuta, &estalo, &mapa, &gestos, &ilha_item, &aura_item, &centralizar, &junto, &dica, &sair])?;
+            app.listen("teko-opcoes", move |ev| {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(ev.payload()) {
+                    let _ = chamada.set_checked(v["chamada"].as_bool().unwrap_or(true));
+                    let _ = locutor.set_checked(v["locutor"] == "todas");
+                    let _ = risco.set_checked(v["locutor"] == "risco");
+                }
+            });
             let escuta_menu = escuta.clone();
             let estalo_menu = estalo.clone();
             let gestos_menu = gestos.clone();
@@ -402,6 +416,9 @@ fn main() {
                 .menu(&menu)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "sair" => app.exit(0),
+                    "chamada" | "locutor" | "risco" | "apagar-vozes" => {
+                        let _ = app.emit("opcao-voz", event.id.as_ref());
+                    }
                     "total" => {
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move {

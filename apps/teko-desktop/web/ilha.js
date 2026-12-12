@@ -30,7 +30,7 @@ let total = false;
 
 function tamanho() {
   const base = notch.tem ? notch.largura : 160;
-  if (aberta) return { w: Math.max(LARGURA_PAINEL, base + 40), h: notch.altura + 142 + (total ? 38 : 0) + Math.min(40, document.getElementById('origens').scrollHeight) };
+  if (aberta) return { w: Math.max(LARGURA_PAINEL, base + 40), h: notch.altura + 182 + (document.getElementById('aprovacao').style.display === 'none' ? 0 : 38) + (total ? 38 : 0) + Math.min(40, document.getElementById('origens').scrollHeight) };
   if (estado !== 'parado' || temLegenda || gesto) {
     const extra = temLegenda ? Math.min(110, legenda.scrollHeight + 2) : 0;
     return { w: Math.max(base + 100, LARGURA_ATIVA), h: notch.altura + extra };
@@ -186,6 +186,22 @@ listen('aura-visivel', ({ payload }) => {
   botao.setAttribute('aria-pressed', String(Boolean(payload)));
 });
 // Modo Total: o Rust confere o servidor e avisa quando muda.
+for (const id of ['chamada','locutor','apagar-vozes']) {
+  document.getElementById(id).onclick = () => emit('opcao-voz', id === 'locutor' ? 'ciclo' : id);
+}
+listen('teko-opcoes', ({payload}) => {
+  document.getElementById('chamada').setAttribute('aria-pressed', String(payload.chamada));
+  const b = document.getElementById('locutor');
+  b.setAttribute('aria-pressed',String(payload.locutor !== 'off'));
+  b.textContent = {off:'Vozes · todas', todas:'Só cadastradas', risco:'Só no risco'}[payload.locutor];
+});
+listen('teko-aprovar', ({payload}) => {
+  document.getElementById('aprovacao').style.display = payload ? 'flex' : 'none';
+  const b = document.getElementById('confirmar-voz');
+  b.title = b.textContent = payload ? 'Confirmar · ' + payload.pergunta : '';
+  b.onclick = payload ? () => emit('confirmacao-voz',payload.id) : null;
+  redesenhar();
+});
 listen('teko-total', ({ payload }) => { total = Boolean(payload); redesenhar(); });
 document.getElementById('desligar-total').onclick = () => invoke('desligar_total').catch(() => {});
 document.getElementById('enviar').onclick = enviar;

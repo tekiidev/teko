@@ -34,12 +34,15 @@ export async function openaiCompatible({
   onDelta,
   tools,
   headers: extraHeaders,
+  voice = false,
 }) {
   const url = `${baseUrl.replace(/\/$/, '')}/chat/completions`;
   const chatMessages = toOpenAI(messages, system);
 
   const baseBody: Record<string, any> = { model, messages: chatMessages, stream: true };
-  if (model === 'gpt-6-luna') baseBody.reasoning_effort = 'none';
+  if (voice && model.includes('gpt-oss')) baseBody.reasoning_effort = 'low';
+  if (voice && model.startsWith('qwen3:')) baseBody.think = false;
+  if (model === 'gpt-6-luna' || (voice && model === 'gpt-5.4-nano')) baseBody.reasoning_effort = 'none';
   if (maxTokens) baseBody[tokenLimitParam(model, baseUrl)] = maxTokens;
   if (tools?.length) baseBody.tools = toolSchemas(tools).openai;
 

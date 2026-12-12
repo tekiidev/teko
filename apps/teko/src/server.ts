@@ -24,6 +24,8 @@ import { cacheSettings, cacheStats, clearCache, pruneCache } from '@teko/ai/resp
 import { compressionSettings } from '@teko/ai/compress';
 import { runTurn } from '@teko/ai/chat';
 import { AJUDA } from '@teko/ai/help';
+import { criarChamada } from '@teko/ai/providers/realtime';
+import { verificar, configurarLocutor, modoLocutor } from '@teko/ai/locutor';
 import { detectWake, speak, transcribe, voiceStatus } from '@teko/ai/voice';
 import { deleteSkill, findImportable, getSkill, importSkills, listSkills } from '@teko/ai/skills';
 import { syncModels } from '@teko/ai/sync';
@@ -167,10 +169,25 @@ function publicBootstrap() {
   };
 }
 
+// Referência local de uso único. O trecho de vigia nunca é armazenado aqui.
+const falas = new Map<string,{wav:Buffer|null; faixa:string}>();
+const emCurso = new Map<string,AbortController>();
+function guardarFala(wav:Buffer|null, faixa:string) {
+  const id = newId('voz');
+  if (falas.size >= 12) falas.delete(falas.keys().next().value);
+  falas.set(id,{wav,faixa});
+  setTimeout(()=>falas.delete(id),30000).unref();
+  return id;
+}
+
 async function handleChat(req, res) {
   const body = await readJson(req);
   const text = String(body.text || '').trim();
   if (!text) return json(res, 400, { error: 'mensagem vazia' });
+  const fala = body.profileId === 'voice' && body.falaId ? falas.get(body.falaId) : null;
+  if (body.falaId && !fala) return json(res,409,{error:'Fala expirada. Tente novamente.'});
+  const chamada = fala && body.chamada && getSetting('chamada',true) ? criarChamada(fala.wav) : null;
+  if (fala) falas.delete(body.falaId);
 
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
@@ -184,9 +201,14 @@ async function handleChat(req, res) {
     if (!res.writableEnded) controller.abort();
   });
 
+  if (fala) {
+    emCurso.set(body.falaId, controller);
+    res.once('close',()=>emCurso.delete(body.falaId));
+  }
   // A lógica do turno mora em @teko/ai/chat, compartilhada com o terminal.
   for await (const event of runTurn({
     text,
+    chamada, confirmarFisicamente: fala?.faixa === 'duvida',
     sessionId: body.sessionId || null,
     projectId: body.projectId || null,
     profileId: body.profileId || null,
@@ -443,21 +465,32 @@ async function readBody(req, limit) {
 
 async function handleVoice(req, res, action, method) {
   if (action === 'status' && method === 'GET') return json(res, 200, await voiceStatus());
-  if (action === 'transcribe' && method === 'POST') {
+  if (action === 'opcoes' && method === 'POST') {
+    const body = await readJson(req);
+    if (typeof body.chamada === 'boolean') setSetting('chamada',body.chamada);
+    if (body.locutor) configurarLocutor(body.locutor);
+    return json(res,200,{chamada:getSetting('chamada',true), locutor:modoLocutor()});
+  }
+  if (action === 'cancelar' && method === 'POST') {
+    const {id} = await readJson(req);
+    falas.delete(id);
+    emCurso.get(id)?.abort();
+    return json(res,200,{ok:true});
+  }
+  if (['transcribe','atalho','wake'].includes(action) && method === 'POST') {
     const wav = await readBody(req, 25 * 1024 * 1024);
     if (wav.length < 1000) return json(res, 400, { error: 'áudio vazio' });
-    return json(res, 200, { text: await transcribe(wav) });
-  }
-  if (action === 'wake' && method === 'POST') {
-    // Trecho curto de fala: confere se começa com "Teko" (modelo rápido, tudo local).
-    const wav = await readBody(req, 4 * 1024 * 1024);
-    if (wav.length < 1000) return json(res, 200, { wake: false, rest: '', text: '' });
-    const text = await transcribe(wav, { wake: true });
-    return json(res, 200, { ...detectWake(text), text });
+    const wake = action === 'wake';
+    const faixa = action === 'atalho' ? 'livre' : verificar(wav);
+    if (faixa === 'outra') return json(res,200,{wake:false, text:'', ignorar:true});
+    const text = await transcribe(wav,{wake});
+    const chamado = wake ? detectWake(text) : null;
+    const falaId = text && (!wake || chamado?.wake && chamado.rest) ? guardarFala(wake ? null : wav,faixa) : null;
+    return json(res,200,{...chamado,text,faixa,falaId});
   }
   if (action === 'speak' && method === 'POST') {
     const body = await readJson(req);
-    const audio = await speak(String(body.text || ''));
+    const audio = await speak(String(body.text || ''), Boolean(body.local));
     res.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'no-store' });
     return res.end(audio);
   }
