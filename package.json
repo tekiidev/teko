@@ -23,6 +23,7 @@
     "reset": "npm run reset -w @teko/ai",
     "index": "npm run index -w @teko/ai",
     "skills:import": "npm run skills:import -w @teko/ai --",
+    "check:contexto": "tsx packages/ai/scripts/contexto.ts",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "voz:comparar": "tsx packages/ai/scripts/locutor-bench.ts",
