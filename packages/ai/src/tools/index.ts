@@ -3,6 +3,7 @@ import { grep } from './search.js';
 import { runCommand } from './shell.js';
 import { delegateAgent, findClaude } from './agent.js';
 import { openApp } from './apps.js';
+import { webDisponivel } from '../web.js';
 import { desfazer } from '../undo.js';
 import { search } from '../search-index.js';
 import { getSkill, renderSkill, listSkills } from '../skills.js';
@@ -165,6 +166,31 @@ export const TOOLS = [
     preview: (args) => `abrir ${args.name}`,
   },
   {
+    name: 'web_search',
+    description:
+      'Busca na internet e devolve a resposta com fontes. Use sempre que a pergunta depender de algo atual ou que você pode não conhecer: '
+      + 'pessoa, artista, música, lançamento, notícia, preço, agenda, placar, clima, ou qualquer coisa recente. Nesses casos não responda de memória.',
+    parameters: {
+      type: 'object',
+      properties: { query: str('o que buscar, com nomes e contexto (ex.: "cantora X último lançamento")') },
+      required: ['query'],
+    },
+    // Só lê a web: não mexe no computador nem em arquivo.
+    requiresApproval: false,
+    system: true,
+    run: async (args, ctx) => {
+      const { formatarWeb, pesquisarWeb } = await import('../web.js');
+      const r = await pesquisarWeb(String(args.query || ''), { signal: ctx?.signal || null });
+      if (r.custo || r.usage.inputTokens) {
+        const { recordUsage } = await import('../usage.js');
+        recordUsage({ sessionId: ctx?.sessionId || null, projectId: ctx?.projectId || null, modelId: `openai/${r.modelo}`, providerId: 'openai',
+          inputTokens: r.usage.inputTokens, outputTokens: r.usage.outputTokens, cost: r.custo, kind: 'web' });
+      }
+      return { ok: r.ok, output: formatarWeb(r) };
+    },
+    preview: (args) => `buscar na web: ${args.query}`,
+  },
+  {
     name: 'start_mission',
     description:
       'Propõe uma missão: o Teko coordena IAs de empresas diferentes, uma conferindo a outra, e entrega um relatório. '
@@ -242,6 +268,8 @@ function ferramentasInuteis() {
   try { if (!listSkills().length) fora.add('use_skill'); } catch { fora.add('use_skill'); }
   // Sem o Claude Code no computador, delegar sempre falharia.
   if (!findClaude()) fora.add('delegate_agent');
+  // Sem chave da OpenAI, não tem com o que buscar na web.
+  if (!webDisponivel()) fora.add('web_search');
   return fora;
 }
 
@@ -287,7 +315,7 @@ export async function executeTool(name, args, ctx) {
   }
 }
 
-const imediatas = new Set(['read_file','list_files','grep','search_project']);
+const imediatas = new Set(['read_file','list_files','grep','search_project','web_search']);
 const catalogo = {
   write_file:'criar ou sobrescrever', edit_file:'substituir trecho', run_command:'rodar comando',
   delegate_agent:'delegar implementação com revisão', open_app:'abrir aplicativo', start_mission:'missão em time',
