@@ -27,7 +27,7 @@ import { AJUDA } from '@teko/ai/help';
 import { criarChamada } from '@teko/ai/providers/realtime';
 import { apelido, gerar as gerarResumo, periodo, resumoAutomatico } from '@teko/ai/resumo';
 import { verificar, configurarLocutor, modoLocutor } from '@teko/ai/locutor';
-import { cloneOnline, detectWake, speak, transcribe, voiceSettings, voiceStatus } from '@teko/ai/voice';
+import { detectWake, speak, transcribe, voiceSettings, voiceStatus } from '@teko/ai/voice';
 import { deleteSkill, findImportable, getSkill, importSkills, listSkills } from '@teko/ai/skills';
 import { syncModels } from '@teko/ai/sync';
 import * as google from '@teko/ai/connectors/google';
@@ -190,10 +190,10 @@ async function handleChat(req, res) {
   const fala = body.profileId === 'voice' && body.falaId ? falas.get(body.falaId) : null;
   if (body.falaId && !fala) return json(res,409,{error:'Fala expirada. Tente novamente.'});
   // Na chamada, a voz clonada fala no lugar da voz do provedor (o Realtime responde em texto).
-  // Com a voz clonada fora do ar, volta pro áudio do provedor pra chamada não ficar muda.
+  // Quem decide é a configuração, não se o servidor da voz respondeu agora: com a voz clonada
+  // configurada, nunca sai outra voz (fora do ar, fica só o texto e o aviso).
   const emChamada = Boolean(fala && body.chamada && getSetting('chamada', true));
-  const vozs = voiceSettings();
-  const vozClonada = emChamada && vozs.engine !== 'say' && (await cloneOnline(vozs.ttsUrl));
+  const vozClonada = emChamada && voiceSettings().engine !== 'say';
   const chamada = emChamada ? criarChamada(fala.wav, { texto: vozClonada }) : null;
   if (fala) falas.delete(body.falaId);
 
@@ -511,7 +511,7 @@ async function handleVoice(req, res, action, method) {
   }
   if (action === 'speak' && method === 'POST') {
     const body = await readJson(req);
-    const audio = await speak(String(body.text || ''), Boolean(body.local));
+    const audio = await speak(String(body.text || ''));
     res.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'no-store' });
     return res.end(audio);
   }

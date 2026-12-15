@@ -167,12 +167,17 @@ async function speakClone(text: string, url: string) {
   }
 }
 
-/** Gera a fala (voz clonada se estiver no ar, senão `say` do macOS) e devolve um WAV. */
-export async function speak(text: string, somenteLocal = false) {
+/**
+ * Gera a fala e devolve um WAV. `engine`:
+ *   clone  só a voz clonada; fora do ar dá erro (o app mostra o texto), nunca outra voz
+ *   auto   voz clonada se estiver no ar, senão `say` do macOS
+ *   say    só o `say`
+ */
+export async function speak(text: string) {
   const s = voiceSettings();
   const clean = speakable(text);
   if (!clean) throw new Error('nada pra falar');
-  if (!somenteLocal && s.engine !== 'say') {
+  if (s.engine !== 'say') {
     const wav = await speakClone(clean, s.ttsUrl);
     if (wav) return wav;
     if (s.engine === 'clone') throw new Error('voz clonada fora do ar: rode npm run voz:clone');
