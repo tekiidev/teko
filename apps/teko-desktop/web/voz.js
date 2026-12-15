@@ -707,6 +707,7 @@ function perguntaDe(ev) {
   if (ev.name === 'edit_file') return `Posso editar ${a.path}?`;
   if (ev.name === 'run_command') return `Posso rodar o comando ${curto(a.command, 60)}?`;
   if (ev.name === 'open_app') return `Posso abrir o ${curto(a.name, 40)}?`;
+  if (ev.name === 'start_mission') return `Posso começar uma missão de ${a.tipo}: ${curto(a.objetivo, 80)}?`;
   return `Posso usar ${ev.name}?`;
 }
 

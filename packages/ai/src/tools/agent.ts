@@ -167,5 +167,5 @@ export async function delegateAgent(args: any = {}, ctx) {
 
   linhas.push(arquivos.size ? `ARQUIVOS ALTERADOS:\n${[...arquivos].map((f) => `- ${f}`).join('\n')}` : 'Nenhum arquivo novo alterado.');
   linhas.push(`CUSTO TOTAL: US$ ${custoTotal.toFixed(4)} (estimativa)`);
-  return { ok: impl.ok, output: linhas.join('\n\n') };
+  return { ok: impl.ok, output: linhas.join('\n\n'), custo: custoTotal };
 }

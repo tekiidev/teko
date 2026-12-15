@@ -68,3 +68,8 @@ test('abrir aplicativo pergunta em qualquer modo, até no total', () => {
     assert.equal(precisaAprovar(abrir, { name: 'Visual Studio Code' }, modo), true);
   }
 });
+
+test('missão pergunta em qualquer modo, até no total', () => {
+  const missao = { name: 'start_mission', requiresApproval: true };
+  for (const modo of ['perguntar', 'automatico', 'total'] as const) assert.equal(precisaAprovar(missao, {}, modo), true);
+});

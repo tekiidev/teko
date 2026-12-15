@@ -54,7 +54,7 @@ const plain = (t: string) => String(t || '').toLowerCase().normalize('NFD').repl
 /** Pedido de abrir/iniciar algo: só aí vale oferecer as ferramentas do sistema fora de um projeto. */
 export function wantsSystemTools(text: string, profileId: string | null) {
   if (profileId === 'voice') return true;
-  return /\b(abr[aei]|abrir|abre|open|inici[ae]|iniciar|lan[cç]a|launch|executa|roda o app)\b/i.test(text);
+  return /\b(abr[aei]|abrir|abre|open|inici[ae]|iniciar|lan[cç]a|launch|executa|roda o app|miss[aã]o|brainstorm|hackathon|ideathon|maratona)\b/i.test(text);
 }
 
 export function parseProjectCommand(text: string, projects: { id: string; name: string; slug?: string | null }[]) {

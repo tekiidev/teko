@@ -373,6 +373,27 @@ O Teko não tenta programar melhor que um agente de código: ele **delega**. Com
 - Trocar de projeto falando ou escrevendo: "Teko, trabalha no projeto Cofu", "sai do projeto" (resolvido localmente, sem gastar IA)
 - Na voz: o Teko pergunta "Posso mandar pro Claude Code: …?" e você responde **"sim"/"pode"** ou **"não"**, ou faz **pinça** (polegar no indicador) pra confirmar. Sem resposta clara, ele nega. **Esc** cancela
 
+## Missões: um time de IAs
+
+Pra tarefa maior que uma resposta, o Teko monta uma **missão**: objetivo, tipo, critério de pronto e teto de custo e tempo. Ele divide em passos e cada passo vai pra uma IA. Quem critica é sempre de **outra empresa** que quem gerou: modelos diferentes erram em lugares diferentes.
+
+| Tipo | Passos |
+| --- | --- |
+| Código | plano → Claude Code implementa, outra empresa revisa e ele corrige |
+| Negócios | análise → advogado do diabo → versão final com próximos passos |
+| Brainstorm | ideias A → ideias B (outra empresa) → crítica cruzada → top 5 |
+| Hackathon | ideias e escolha → jurado → plano do MVP e pitch |
+| Ideathon | problema e público → ideias divergentes → validação → pitch |
+| Maratona (treino) | solução A → solução B → conferência → solução final |
+
+- **Só começa com aprovação:** criar deixa a missão em "proposta". Pelo chat ou pela voz, o Teko propõe (`start_mission`) e pergunta antes, em qualquer modo de permissão.
+- **Código numa branch separada:** a missão roda num git worktree próprio, na branch `teko/missao-*`, e commita lá. A pasta de trabalho fica intacta, e nada é enviado nem mergeado.
+- **Teto:** passou do custo ou do tempo, para e avisa. Os padrões dependem do tipo e dá pra mudar na criação.
+- **Fila que sobrevive a reinício:** se o Teko fechar no meio, a missão volta como "interrompida" e retomar não refaz os passos prontos.
+- **Sem outra empresa com chave:** o passo roda mesmo assim e avisa que a crítica veio da mesma empresa.
+- No painel, a aba **Missões** mostra a fila, cada passo com modelo, custo, tempo e saída, e o relatório final.
+- Por enquanto uma missão por vez, passos em sequência. Time em paralelo, rodar com o computador desligado e placar das IAs estão nas issues #177, #178 e #179.
+
 ## Busca local
 
 O índice usa **FTS5 do próprio SQLite** (`unicode61`, sem acento), com BM25 e trechos destacados. Sem embeddings, sem serviço externo, sem dependência.
@@ -412,6 +433,10 @@ Pela API: `GET /api/skills`, `GET /api/skills/importable`, `POST /api/skills/imp
 | GET | `/api/search/status?projectId=` | estado do índice |
 | POST | `/api/search/index` | reindexar projeto |
 | GET | `/api/approvals` | aprovações pendentes |
+| GET | `/api/missoes/tipos` | tipos de missão e seus passos |
+| GET/POST | `/api/missoes` | listar e criar missão (nasce em "proposta") |
+| GET | `/api/missoes/:id` | missão com passos e relatório |
+| POST | `/api/missoes/:id/aprovar\|cancelar\|retomar` | controlar a missão |
 | POST | `/api/approvals/:id` | aprovar/negar (`{ approved }`) |
 | GET/POST/PATCH/DELETE | `/api/sessions…` | conversas |
 | POST | `/api/sessions/:id/summarize` | resumo da sessão |
