@@ -191,6 +191,33 @@ export const TOOLS = [
     preview: (args) => `buscar na web: ${args.query}`,
   },
   {
+    name: 'start_mission',
+    description:
+      'Propõe uma missão: o Teko coordena IAs de empresas diferentes, uma conferindo a outra, e entrega um relatório. '
+      + 'Tipos: codigo (implementa numa branch separada, sem merge; precisa de projeto), negocios, brainstorm, hackathon, ideathon, maratona (treino). '
+      + 'Use quando o pedido for grande o bastante pra valer um time; pra pergunta simples, responda direto. Só começa se o usuário aprovar.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tipo: { type: 'string', enum: ['codigo', 'negocios', 'brainstorm', 'hackathon', 'ideathon', 'maratona'] },
+        objetivo: str('o que a missão tem que entregar, com todo o contexto que o usuário deu'),
+        pronto: str('como saber que ficou pronto (opcional)'),
+        teto_usd: { type: 'number', description: 'teto de custo em dólares (opcional; padrão do tipo)' },
+      },
+      required: ['tipo', 'objetivo'],
+    },
+    // Põe IAs pra trabalhar e gastar: sempre pergunta.
+    requiresApproval: true,
+    system: true,
+    run: async (args, ctx) => {
+      const { aprovarMissao, criarMissao } = await import('../missoes.js');
+      const m = criarMissao({ tipo: args.tipo, objetivo: args.objetivo, pronto: args.pronto, tetoUsd: args.teto_usd, projectId: ctx?.projectId || null });
+      aprovarMissao(m.id);
+      return { ok: true, output: `Missão ${m.id} na fila: ${m.nomeTipo}, ${m.passos.length} passos, teto US$ ${m.teto_usd} e ${m.teto_min} min. Acompanhe no painel (Missões); o relatório sai lá.` };
+    },
+    preview: (args) => `missão ${args.tipo}: ${String(args.objetivo || '').slice(0, 500)}${args.teto_usd ? `\nteto US$ ${args.teto_usd}` : ''}`,
+  },
+  {
     name: 'undo_changes',
     description:
       'Desfaz as últimas alterações de arquivo feitas pela IA nesta conversa (write_file/edit_file). Use quando o usuário pedir pra desfazer ou voltar. Não mexe em arquivo que o usuário alterou depois.',
@@ -291,7 +318,7 @@ export async function executeTool(name, args, ctx) {
 const imediatas = new Set(['read_file','list_files','grep','search_project','web_search']);
 const catalogo = {
   write_file:'criar ou sobrescrever', edit_file:'substituir trecho', run_command:'rodar comando',
-  delegate_agent:'delegar implementação com revisão', open_app:'abrir aplicativo',
+  delegate_agent:'delegar implementação com revisão', open_app:'abrir aplicativo', start_mission:'missão em time',
   undo_changes:'desfazer mudanças', use_skill:'obter skill',
 };
 

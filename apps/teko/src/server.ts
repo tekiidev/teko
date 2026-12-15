@@ -26,6 +26,7 @@ import { runTurn } from '@teko/ai/chat';
 import { AJUDA } from '@teko/ai/help';
 import { criarChamada } from '@teko/ai/providers/realtime';
 import { apelido, gerar as gerarResumo, periodo, resumoAutomatico } from '@teko/ai/resumo';
+import { PLAYBOOKS, aprovarMissao, cancelarMissao, criarMissao, iniciarMissoes, listarMissoes, missao, retomarMissao } from '@teko/ai/missoes';
 import { verificar, configurarLocutor, modoLocutor } from '@teko/ai/locutor';
 import { detectWake, speak, transcribe, voiceSettings, voiceStatus } from '@teko/ai/voice';
 import { deleteSkill, findImportable, getSkill, importSkills, listSkills } from '@teko/ai/skills';
@@ -722,6 +723,36 @@ async function dispatch(req, res) {
     }
   }
 
+  // Missões: criar deixa em "proposta"; só aprovar põe na fila.
+  if (resource === 'missoes') {
+    try {
+      if (id === 'tipos' && method === 'GET') {
+        return json(res, 200, PLAYBOOKS.map(({ tipo, nome, descricao, tetoUsd, tetoMin, precisaProjeto, passos }) =>
+          ({ tipo, nome, descricao, tetoUsd, tetoMin, precisaProjeto: Boolean(precisaProjeto), passos: passos.map((p) => p.titulo) })));
+      }
+      if (!id && method === 'GET') {
+        const projectId = url.searchParams.has('projectId') ? url.searchParams.get('projectId') || null : undefined;
+        return json(res, 200, listarMissoes({ projectId }));
+      }
+      if (!id && method === 'POST') {
+        const body = await readJson(req);
+        return json(res, 201, criarMissao({
+          tipo: body.tipo, objetivo: body.objetivo, pronto: body.pronto, titulo: body.titulo,
+          projectId: body.projectId || null, tetoUsd: body.tetoUsd, tetoMin: body.tetoMin,
+        }));
+      }
+      if (id && !sub && method === 'GET') {
+        const m = missao(id);
+        return m ? json(res, 200, m) : json(res, 404, { error: 'missão não encontrada' });
+      }
+      if (id && method === 'POST' && sub === 'aprovar') return json(res, 200, aprovarMissao(id));
+      if (id && method === 'POST' && sub === 'cancelar') return json(res, 200, cancelarMissao(id));
+      if (id && method === 'POST' && sub === 'retomar') return json(res, 200, retomarMissao(id));
+    } catch (err) {
+      return json(res, 400, { error: String(err?.message || err) });
+    }
+  }
+
   // Algum projeto no modo total? (a ilha acende o LED vermelho)
   if (resource === 'permissao' && !id && method === 'GET') {
     const total = projetosEmTotal();
@@ -1253,6 +1284,8 @@ try {
 }
 
 server.listen(PORT, HOST, () => {
+  // Missão que estava rodando quando o Teko fechou volta como interrompida (você decide se retoma).
+  try { iniciarMissoes(); } catch (err) { console.error('[missões]', err.message); }
   console.log(`\n  teko v${APP_VERSION}`);
   console.log(`  http://${HOST}:${PORT}\n`);
 });
