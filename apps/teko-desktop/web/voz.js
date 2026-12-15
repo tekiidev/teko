@@ -116,6 +116,9 @@ function statusGesto(texto) {
   elemento.classList.toggle('on', Boolean(texto));
 }
 
+/** Conversa (o que você falou e o que o Teko responde em voz) não vai pra legenda: só limpa a tela. */
+const conversa = () => mostrar();
+
 function mostrar(quem, texto, apagarEm = 0) {
   const versao = ++versaoLegenda;
   avisarIlha('teko-legenda', { quem, texto: texto || '', apagarEm });
@@ -437,11 +440,10 @@ async function conferirTeko(wav) {
       if (comando && faixa !== 'duvida') {
         ciclo += 1;
         bipe();
-        mostrar('você', text);
+        conversa();
         await executarComando(comando, ciclo);
         return;
       }
-      if (text) mostrar('não reconheci', `“${text}”`, 1800);
       return;
     }
     ciclo += 1;
@@ -449,7 +451,7 @@ async function conferirTeko(wav) {
     // Comando de uma palavra ("Teko, brochar") também vai direto, sem esperar mais fala.
     if (rest && (rest.split(/\s+/).length >= 2 || /^parar[.!?]*$/i.test(rest) || comandoLocal(rest))) {
       // "Teko, qual a capital do Maranhão?" -> já é a pergunta.
-      mostrar('você', rest);
+      conversa();
       await responder(rest, ciclo, {faixa,falaId});
     } else {
       comecarGravacao({ auto: true });
@@ -502,8 +504,8 @@ function comecarGravacao({ auto, seguimento = false, aoTerminar = null }) {
   modo = 'gravando';
   ativo = micAnalisador;
   aura.estado = 'ouvindo';
-  // Na conversa seguida a resposta continua na legenda; a aura em "ouvindo" mostra que ele espera você.
-  if (!seguimento) mostrar('ouvindo', auto ? 'Pode falar.' : '…');
+  // A aura em "ouvindo" já mostra que ele espera você.
+  conversa();
 }
 
 function gravarQuadro(quadro, v) {
@@ -575,7 +577,7 @@ async function terminarGravacao() {
   const meu = ++ciclo;
   modo = 'ocupado';
   aura.estado = 'pensando';
-  mostrar('ouvi', '…');
+  conversa();
   try {
     const bytes = await requisicaoLocal(g.auto ? 'transcribe' : 'atalho', paraWav(g.pedacos, taxa), 'audio/wav');
     if (meu !== ciclo) return;
@@ -591,7 +593,7 @@ async function terminarGravacao() {
       mostrar('teko', 'Fechado. Diga “Teko” quando precisar.', 3500);
       return fim(meu);
     }
-    mostrar('você', pedido);
+    conversa();
     await responder(pedido, meu, {faixa,falaId});
   } catch (err) {
     erro(err, meu);
@@ -604,9 +606,10 @@ async function terminarGravacao() {
 async function executarComando(cmd, meu) {
   if (cmd.acao === 'resumo') return falarResumo(meu);
   modo = 'ocupado';
-  mostrar('teko', cmd.fala);
+  conversa();
   const invoke = window.__TAURI__?.core?.invoke;
-  const dizer = async () => { try { await falar(cmd.fala, meu); } catch { /* sem voz: fica o texto */ } };
+  // Sem voz, a fala aparece escrita pra não sumir.
+  const dizer = async () => { try { await falar(cmd.fala, meu); } catch { if (meu === ciclo) mostrar('teko', cmd.fala, 3000); } };
   try {
     if (cmd.acao === 'sair') {
       await dizer();
@@ -628,7 +631,6 @@ async function executarComando(cmd, meu) {
   } catch (err) {
     mostrar('erro', `Não consegui: ${err?.message || err}`, 4000);
   }
-  if (meu === ciclo) mostrar('teko', cmd.fala, 2000);
   fim(meu);
 }
 
@@ -657,14 +659,12 @@ async function responder(texto, meu, {faixa, falaId} = {}) {
     const resposta = await perguntar(texto, meu, voz);
     if (meu === ciclo) falaAtual = null;
     if (resposta == null || meu !== ciclo) return;
-    mostrar('teko', resposta);
     try {
       // Chamada com voz clonada: as frases já foram sendo faladas enquanto o texto chegava.
       if (voz.erroFala) throw voz.erroFala;
       if (!voz.recebeuAudio && !voz.falou) await falar(resposta, meu);
-      if (meu === ciclo) mostrar('teko', resposta, 2500);
     } catch (err) {
-      // A resposta veio; só a voz falhou. Deixa o texto na tela e explica o porquê.
+      // A resposta veio; só a voz falhou. Aí sim ela aparece escrita, com o porquê.
       const msg = String(err?.message || err);
       const aviso = /voz clonada fora do ar|4781|ECONNREFUSED/.test(msg)
         ? 'Sua voz está desligada. Rode: npm run voz:clone'
@@ -801,7 +801,6 @@ async function perguntarStream(texto, meu, voz) {
   // Espera a voz clonada terminar aqui dentro: enquanto isso a fala ainda conta como
   // em curso, e falar por cima interrompe (igual ao áudio do provedor).
   if (falante && meu === ciclo) {
-    if (!falha) mostrar('teko', resposta);
     try { await falante.terminar(); voz.falou = true; } catch (err) { voz.erroFala = err; }
   }
   if (meu !== ciclo) return null;
@@ -1424,7 +1423,7 @@ if (window.__TAURI__) {
     if (!texto) return;
     if (modo === 'gravando' || modo === 'ocupado') cancelarConversa();
     const meu = ++ciclo;
-    mostrar('você', texto);
+    conversa();
     responder(texto, meu);
   });
 } else {
@@ -1457,10 +1456,9 @@ async function falarResumo(meu, { automatico = false } = {}) {
     return erro(err, meu);
   }
   if (meu !== ciclo) return;
-  mostrar('teko', r.texto);
-  try { await falar(r.texto, meu); } catch { /* sem voz: o texto fica na tela */ }
+  conversa();
+  try { await falar(r.texto, meu); } catch { if (meu === ciclo) mostrar('teko', r.texto, 12000); }
   if (meu !== ciclo) return;
-  mostrar('teko', r.texto, 8000);
   // Segue ouvindo sem pedir "Teko": dá pra responder "por quê?" ou "e depois?".
   fim(meu, true);
 }
