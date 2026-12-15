@@ -1,6 +1,6 @@
 // Posição da aura na tela (conta pura, sem Tauri, pra dar pra testar).
 
-/** O desenho da aura fica a 44% da altura da janela (a legenda fica embaixo). */
+/** O desenho da aura fica a 44% da altura da janela. */
 export const ALTURA_DO_DESENHO = 0.44;
 
 /**

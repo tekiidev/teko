@@ -62,7 +62,6 @@ const aura = {
 };
 const volumeIlha = { em: 0, v: 0 };
 let tNaIlha = false;
-const legenda = document.getElementById('legenda');
 
 // Detector de fala (VAD) por volume. Um quadro = 4096 amostras (~85 ms a 48 kHz).
 const VAD = {
@@ -107,35 +106,24 @@ let gestosFrame = 0;
 let detectarGesto = criarDetectorGestos();
 let statusGestoAtual = '';
 
+/** Nada de texto embaixo da aura: o estado do gesto aparece só na ilha, por pouco tempo. */
 function statusGesto(texto) {
   if (texto === statusGestoAtual) return;
   statusGestoAtual = texto;
-  const elemento = document.getElementById('gesto-status');
-  if (!elemento) return;
-  elemento.textContent = texto;
-  elemento.classList.toggle('on', Boolean(texto));
+  if (texto) avisarIlha('teko-legenda', { quem: 'gesto', texto, apagarEm: 2500 });
 }
 
-/** Conversa (o que você falou e o que o Teko responde em voz) não vai pra legenda: só limpa a tela. */
+/** Conversa (o que você falou e o que o Teko responde em voz) não vai pra legenda: só limpa. */
 const conversa = () => mostrar();
 
+/**
+ * Embaixo da aura não aparece texto nenhum. Erros, avisos curtos e confirmações
+ * vão só pra legenda da ilha do notch.
+ */
 function mostrar(quem, texto, apagarEm = 0) {
   const versao = ++versaoLegenda;
   avisarIlha('teko-legenda', { quem, texto: texto || '', apagarEm });
-  if (!texto) {
-    legenda.classList.remove('on');
-    return;
-  }
-  legenda.innerHTML = '';
-  const q = document.createElement('span');
-  q.className = 'quem';
-  q.textContent = quem;
-  const resposta = document.createElement('span');
-  resposta.className = 'resposta';
-  resposta.textContent = texto;
-  legenda.append(q, resposta);
-  legenda.classList.add('on');
-  if (apagarEm) {
+  if (texto && apagarEm) {
     setTimeout(() => versao === versaoLegenda && modo !== 'gravando' && mostrar(), apagarEm);
   }
 }
