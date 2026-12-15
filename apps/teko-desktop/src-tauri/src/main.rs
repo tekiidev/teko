@@ -66,6 +66,7 @@ async fn voice_local_request(action: String, body: Vec<u8>) -> Result<Vec<u8>, S
         "transcribe" => ("/api/voice/transcribe", "audio/wav"),
         "chat" => ("/api/chat", "application/json"),
         "speak" => ("/api/voice/speak", "application/json"),
+        "resumo" => ("/api/voice/resumo", "application/json"),
         _ => return Err("ação de voz desconhecida".into()),
     };
 

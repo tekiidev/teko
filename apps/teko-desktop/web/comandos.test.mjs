@@ -67,3 +67,13 @@ test('pergunta longa ou comum segue pra IA', () => {
   assert.equal(acao('o que é aura farming na internet e de onde veio isso'), null);
   assert.equal(acao(''), null);
 });
+
+test('resumo do dia', () => {
+  for (const t of ['Teko, o que eu tenho pra fazer hoje?', 'o que tenho pra hoje', 'Teko, o que falta?', 'o que eu devo priorizar', 'Bom dia, Teko!', 'boa noite chefinho', 'resumo do dia']) {
+    assert.equal(acao(t), 'resumo', t);
+  }
+  // Pergunta comum continua indo pra IA.
+  for (const t of ['o que falta pra terminar o login do cofu', 'bom dia, me explica o que é um closure', 'quanto tempo falta pra sexta']) {
+    assert.notEqual(acao(t), 'resumo', t);
+  }
+});

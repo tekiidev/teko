@@ -2282,6 +2282,10 @@ function mountConnections() {
             <div class="card-head"><h2>Preferências permanentes</h2></div>
             <div class="card-body">
               <textarea id="global-notes" rows="5" placeholder="Ex: sempre TypeScript estrito; não usar ORM; responder curto.">${esc(settings.globalNotes || '')}</textarea>
+              <div class="grid" style="grid-template-columns:1fr auto;gap:10px;margin-top:10px;align-items:end">
+                <label class="field"><span>Como o Teko te chama</span><input id="apelido" maxlength="40" placeholder="Ex: seu nome ou apelido" value="${esc(settings.apelido || '')}"></label>
+                <label class="row small" style="gap:6px;padding-bottom:8px"><input type="checkbox" id="resumo-auto" ${settings.resumoAutomatico !== false ? 'checked' : ''}> Resumo do dia por voz ao chegar</label>
+              </div>
               <button class="btn primary sm" style="margin-top:10px" id="save-notes">Salvar</button>
             </div>
           </div>
@@ -2381,7 +2385,10 @@ function mountConnections() {
   };
 
   $('#save-notes').onclick = async () => {
-    await api('/api/settings', { method: 'PUT', body: { globalNotes: $('#global-notes').value } });
+    await api('/api/settings', {
+      method: 'PUT',
+      body: { globalNotes: $('#global-notes').value, apelido: $('#apelido').value, resumoAutomatico: $('#resumo-auto').checked },
+    });
     await loadBootstrap();
     toast('Preferências salvas', 'ok');
   };

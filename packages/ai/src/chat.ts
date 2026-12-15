@@ -4,7 +4,8 @@ import { db, newId, nowIso } from './db.js';
 import { recordUsage } from './usage.js';
 import { runChat } from './router.js';
 import { estimateTokens, historyTokens, compactHistory, compressionSettings, loadSessionHistory, withSummary } from './compress.js';
-import { buildSystemPrompt, buildTurnContext, withTurnContext } from './context.js';
+import { buildSystemPrompt, buildTurnContext, horario, withTurnContext } from './context.js';
+import { apelido, contextoDoResumo, gerar as gerarResumo, perguntaSobreODia } from './resumo.js';
 import { parseSkillCommand } from './skills.js';
 import { toolDefs, tokensDasFerramentas, sobDemanda } from './tools/index.js';
 import { ensureIndex, searchForPrompt } from './search-index.js';
@@ -180,13 +181,25 @@ export async function* runTurn({
   }
   const history = withSummary(compacted.summary, compacted.messages);
 
-  const curto = 'Responda em português do Brasil, em até três frases, sem formatação.';
+  // Voz: o resumo do dia entra no contexto (perguntou do dia, gera na hora; senão, o último falado).
+  let resumo = '';
+  if (profileId === 'voice') {
+    if (perguntaSobreODia(text)) await gerarResumo().catch((err) => onWarn('resumo', err.message));
+    resumo = contextoDoResumo();
+  }
+  const nome = apelido();
+  const curto = [
+    'Responda em português do Brasil, em até três frases, sem formatação.',
+    nome ? `Chame o usuário de ${nome} ao cumprimentar.` : '',
+    horario(),
+    resumo,
+  ].filter(Boolean).join('\n');
   const system = rapida ? curto : buildSystemPrompt({ projectId: session.project_id, profileId });
   // Contexto volátil entra só na última mensagem: o system fica idêntico entre mensagens
   // e o prefixo (ferramentas + system) é reaproveitado do cache do provider.
   // `/nome` no começo ativa a skill só nesta mensagem (sem chamada extra ao modelo).
   const command = rapida ? null : parseSkillCommand(text);
-  const turnContext = rapida ? '' : buildTurnContext({ retrieved, skill: command?.skill || null });
+  const turnContext = rapida ? '' : buildTurnContext({ retrieved, skill: command?.skill || null, resumo });
   const modelHistory = history.map((message, index) =>
     index === history.length - 1 ? { ...message, content: withTurnContext(message.content, turnContext) } : message,
   );

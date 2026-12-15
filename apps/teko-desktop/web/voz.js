@@ -27,6 +27,7 @@ const ROTAS_VOZ = {
   transcribe: `${API}/voice/transcribe`,
   chat: `${API}/chat`,
   speak: `${API}/voice/speak`,
+  resumo: `${API}/voice/resumo`,
 };
 const auraTela = criarAura(document.getElementById('aura'));
 // Tudo que muda na aura (estado e legenda) também vai pra ilha do notch, por evento.
@@ -601,6 +602,7 @@ async function terminarGravacao() {
 
 /** Comandos curtos (mapa, aura, gestos, autodestruir): o app resolve na hora, sem IA. */
 async function executarComando(cmd, meu) {
+  if (cmd.acao === 'resumo') return falarResumo(meu);
   modo = 'ocupado';
   mostrar('teko', cmd.fala);
   const invoke = window.__TAURI__?.core?.invoke;
@@ -1430,6 +1432,69 @@ if (window.__TAURI__) {
   window.addEventListener('keydown', (e) => e.code === 'Space' && !e.repeat && apertou());
   window.addEventListener('keyup', (e) => e.code === 'Space' && soltou());
 }
+
+// ---------- resumo do dia ----------
+// O Teko puxa a conversa: saudação, pendências e por onde começar. Fala sozinho ao abrir o app
+// e quando o Mac acorda, no máximo uma vez por período (manhã, tarde, noite) e nunca no meio
+// de uma conversa. Também sai no comando "Teko, o que tenho pra hoje?".
+
+const RESUMO_FALADO = 'teko.resumo.falado';
+
+async function pedirResumo(novo = false) {
+  const bytes = await requisicaoLocal('resumo', { novo }, 'application/json');
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+async function falarResumo(meu, { automatico = false } = {}) {
+  modo = 'ocupado';
+  if (!automatico) mostrar('teko', 'Deixa eu ver o que tem pra hoje.');
+  aura.estado = 'pensando';
+  let r;
+  try {
+    r = await pedirResumo(!automatico);
+  } catch (err) {
+    if (automatico) { if (meu === ciclo) { modo = 'parado'; aura.estado = 'parado'; } return; }
+    return erro(err, meu);
+  }
+  if (meu !== ciclo) return;
+  mostrar('teko', r.texto);
+  try { await falar(r.texto, meu); } catch { /* sem voz: o texto fica na tela */ }
+  if (meu !== ciclo) return;
+  mostrar('teko', r.texto, 8000);
+  // Segue ouvindo sem pedir "Teko": dá pra responder "por quê?" ou "e depois?".
+  fim(meu, true);
+}
+
+const chaveDoPeriodo = (d = new Date()) => {
+  const h = d.getHours();
+  return `${d.toDateString()}:${h < 12 ? 'manha' : h < 18 ? 'tarde' : 'noite'}`;
+};
+
+async function resumoAoChegar() {
+  const agora = new Date();
+  if (agora.getHours() < 5) return; // madrugada: não fala sozinho
+  const chave = chaveDoPeriodo(agora);
+  try { if (localStorage.getItem(RESUMO_FALADO) === chave) return; } catch { /* sem armazenamento */ }
+  if (modo !== 'parado' && modo !== 'vigia') return;
+  // Ao abrir pelo login o servidor ainda está subindo: tenta por até ~1 minuto.
+  let r = null;
+  for (let tentativa = 0; tentativa < 12 && !r; tentativa += 1) {
+    try { r = await pedirResumo(); } catch { await new Promise((ok) => setTimeout(ok, 5000)); }
+  }
+  if (!r?.automatico) return;
+  if (modo !== 'parado' && modo !== 'vigia') return; // começou uma conversa enquanto isso
+  try { localStorage.setItem(RESUMO_FALADO, chave); } catch { /* fala de novo no próximo, tudo bem */ }
+  falarResumo(++ciclo, { automatico: true });
+}
+
+// Mac acordou: o relógio do app pula. Confere a cada 30 s; um pulo de mais de 2 min é sono.
+let ultimoTique = Date.now();
+setInterval(() => {
+  const agora = Date.now();
+  if (agora - ultimoTique > 120_000) resumoAoChegar();
+  ultimoTique = agora;
+}, 30_000);
+setTimeout(resumoAoChegar, 4000);
 
 // Estado pra depurar no console do webview: __teko()
 window.__teko = () => ({ modo, escuta, mic: Boolean(mic), audio: ctx?.state, piso: Number(piso.toFixed(4)), pico: Number(pico.toFixed(4)), ouvido, conferindo });
