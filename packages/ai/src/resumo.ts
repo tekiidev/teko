@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import { ghBin } from './github.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { db, getSetting } from './db.js';
@@ -60,11 +60,6 @@ export function tituloFalado(titulo: string) {
 
 const repo = (r: any) => String(r?.name || r?.nameWithOwner || '').split('/').pop();
 
-/** O app aberto pelo Finder não tem o PATH do terminal: procura o gh nos lugares comuns. */
-function ghBin() {
-  if (process.env.GH_BIN) return process.env.GH_BIN;
-  return ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh'].find((p) => fs.existsSync(p)) || 'gh';
-}
 
 async function gh(args: string[]) {
   const { stdout } = await run(ghBin(), args, { timeout: 8000, maxBuffer: 2 * 1024 * 1024 });

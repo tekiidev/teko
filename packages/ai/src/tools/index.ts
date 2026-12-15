@@ -4,6 +4,7 @@ import { runCommand } from './shell.js';
 import { delegateAgent, findClaude } from './agent.js';
 import { openApp } from './apps.js';
 import { webDisponivel } from '../web.js';
+import { ghInstalado } from '../github.js';
 import { desfazer } from '../undo.js';
 import { search } from '../search-index.js';
 import { getSkill, renderSkill, listSkills } from '../skills.js';
@@ -218,6 +219,73 @@ export const TOOLS = [
     preview: (args) => `missão ${args.tipo}: ${String(args.objetivo || '').slice(0, 500)}${args.teto_usd ? `\nteto US$ ${args.teto_usd}` : ''}`,
   },
   {
+    name: 'github_read',
+    description: 'Lê um arquivo ou lista uma pasta de um repositório do GitHub (inclusive privado), sem clonar. Sem repo, usa o do projeto ativo.',
+    parameters: {
+      type: 'object',
+      properties: {
+        caminho: str('caminho do arquivo ou pasta (vazio = raiz)'),
+        repo: str('dono/repo (opcional)'),
+        ref: str('branch, tag ou commit (opcional)'),
+      },
+    },
+    requiresApproval: false,
+    system: true,
+    run: async (args, ctx) => {
+      const { lerNoRepo, repoDoProjeto } = await import('../github.js');
+      const repo = String(args.repo || repoDoProjeto(ctx?.projectId) || '');
+      return { ok: true, output: await lerNoRepo({ repo, caminho: args.caminho, ref: args.ref }) };
+    },
+    preview: (args) => `ler ${args.repo || 'repo do projeto'}/${args.caminho || ''}${args.ref ? `@${args.ref}` : ''}`,
+  },
+  {
+    name: 'github_search',
+    description: 'Busca código, issues ou PRs no GitHub: num repositório, ou em todos os do usuário se repo vier vazio e não houver projeto ligado.',
+    parameters: {
+      type: 'object',
+      properties: {
+        consulta: str('o que buscar'),
+        tipo: { type: 'string', enum: ['codigo', 'issues', 'prs'] },
+        repo: str('dono/repo (opcional)'),
+      },
+      required: ['consulta'],
+    },
+    requiresApproval: false,
+    system: true,
+    run: async (args, ctx) => {
+      const { buscarNoGithub, repoDoProjeto } = await import('../github.js');
+      const repo = String(args.repo || repoDoProjeto(ctx?.projectId) || '');
+      return { ok: true, output: await buscarNoGithub({ consulta: args.consulta, tipo: args.tipo || 'codigo', repo }) };
+    },
+    preview: (args) => `buscar ${args.tipo || 'codigo'} no GitHub: ${args.consulta}`,
+  },
+  {
+    name: 'github_write',
+    description: 'Comenta numa issue ou PR, ou cria uma issue, no GitHub. Sempre pede aprovação antes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        acao: { type: 'string', enum: ['comentar', 'criar_issue'] },
+        repo: str('dono/repo (opcional: usa o do projeto)'),
+        numero: int('número da issue ou PR (pra comentar)'),
+        titulo: str('título (pra criar issue)'),
+        corpo: str('texto do comentário ou da issue'),
+      },
+      required: ['acao', 'corpo'],
+    },
+    // Publica em nome do usuário: sempre pergunta, até no modo total.
+    requiresApproval: true,
+    system: true,
+    run: async (args, ctx) => {
+      const { escreverNoGithub, repoDoProjeto } = await import('../github.js');
+      const repo = String(args.repo || repoDoProjeto(ctx?.projectId) || '');
+      return { ok: true, output: await escreverNoGithub({ ...args, repo }) };
+    },
+    preview: (args) => args.acao === 'criar_issue'
+      ? `criar issue em ${args.repo || 'repo do projeto'}: ${args.titulo}\n\n${String(args.corpo || '').slice(0, 600)}`
+      : `comentar em ${args.repo || 'repo do projeto'}#${args.numero}:\n${String(args.corpo || '').slice(0, 600)}`,
+  },
+  {
     name: 'undo_changes',
     description:
       'Desfaz as últimas alterações de arquivo feitas pela IA nesta conversa (write_file/edit_file). Use quando o usuário pedir pra desfazer ou voltar. Não mexe em arquivo que o usuário alterou depois.',
@@ -270,6 +338,8 @@ function ferramentasInuteis() {
   if (!findClaude()) fora.add('delegate_agent');
   // Sem chave da OpenAI, não tem com o que buscar na web.
   if (!webDisponivel()) fora.add('web_search');
+  // Sem o gh instalado, nada do GitHub funciona.
+  if (!ghInstalado()) ['github_read', 'github_search', 'github_write'].forEach((n) => fora.add(n));
   return fora;
 }
 
@@ -318,7 +388,7 @@ export async function executeTool(name, args, ctx) {
 const imediatas = new Set(['read_file','list_files','grep','search_project','web_search']);
 const catalogo = {
   write_file:'criar ou sobrescrever', edit_file:'substituir trecho', run_command:'rodar comando',
-  delegate_agent:'delegar implementação com revisão', open_app:'abrir aplicativo', start_mission:'missão em time',
+  delegate_agent:'delegar implementação com revisão', open_app:'abrir aplicativo', start_mission:'missão em time', github_read:'ler repo GitHub', github_search:'buscar no GitHub', github_write:'escrever no GitHub',
   undo_changes:'desfazer mudanças', use_skill:'obter skill',
 };
 

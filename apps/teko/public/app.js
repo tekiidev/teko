@@ -1747,6 +1747,7 @@ function mountProjects() {
         <div>
           <div class="proj-list" id="proj-list"></div>
           <button class="btn" style="width:100%;margin-top:10px" id="new-project">+ Novo projeto</button>
+          <button class="btn" style="width:100%;margin-top:6px" id="import-github">Importar do GitHub</button>
         </div>
         <div id="proj-detail"></div>
       </div>
@@ -1755,6 +1756,7 @@ function mountProjects() {
   renderProjectList();
   renderProjectDetail(selected);
 
+  $('#import-github').onclick = importarDoGithub;
   $('#new-project').onclick = async () => {
     const name = prompt('Nome do projeto:');
     if (!name) return;
@@ -1853,6 +1855,94 @@ async function renderPermissaoCard(projectId) {
   };
 }
 
+/** Lista teus repos do GitHub (via gh) e transforma o escolhido em projeto, sem clonar. */
+async function importarDoGithub() {
+  let repos;
+  try {
+    repos = await api('/api/github/repos');
+  } catch (err) {
+    return toast(`GitHub: ${err.message}`, 'err');
+  }
+  const ligados = new Set(state.projects.map((p) => p.github).filter(Boolean));
+  const livres = repos.filter((r) => !ligados.has(r.repo) && !r.arquivado);
+  $('#proj-detail').innerHTML = `
+    <div class="card">
+      <div class="card-head"><h2>Importar do GitHub</h2><span class="grow"></span><span class="chip">${livres.length} repos</span></div>
+      <div class="card-body">
+        <input id="gh-filtro" placeholder="Filtrar por nome…" style="width:100%">
+        <div id="gh-lista" style="margin-top:10px;max-height:480px;overflow:auto"></div>
+      </div>
+    </div>`;
+  const desenhar = () => {
+    const f = $('#gh-filtro').value.trim().toLowerCase();
+    $('#gh-lista').innerHTML = livres.filter((r) => !f || r.repo.toLowerCase().includes(f)).slice(0, 80).map((r) => `
+      <div class="decision">
+        <div class="row"><div class="dt grow mono">${esc(r.repo)}</div>
+          <span class="chip">${r.privado ? 'privado' : 'público'}</span>
+          ${r.linguagem ? `<span class="chip">${esc(r.linguagem)}</span>` : ''}
+          <button class="btn sm primary" data-importar="${esc(r.repo)}" data-desc="${esc(r.descricao || '')}">Importar</button></div>
+        <div class="dc dim">${esc(r.descricao || 'Sem descrição')} · ${fmtDate(r.atualizado)}</div>
+      </div>`).join('') || '<div class="dim small">Nenhum repo sobrando: todos já viraram projeto.</div>';
+  };
+  $('#gh-filtro').oninput = desenhar;
+  $('#gh-lista').onclick = async (e) => {
+    const b = e.target.closest('[data-importar]');
+    if (!b) return;
+    try {
+      const r = await api('/api/github/importar', { method: 'POST', body: { repo: b.dataset.importar, descricao: b.dataset.desc } });
+      await loadBootstrap();
+      state.projectId = r.projeto.id;
+      mountProjects();
+      toast(r.novo ? 'Repo importado como projeto' : 'Esse repo já era um projeto', 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+  desenhar();
+}
+
+/** Card do GitHub no projeto: CI, PRs, issues e commits que entram no contexto. */
+async function renderGithubCard(project, novo = false) {
+  const card = $('#gh-card');
+  if (!card) return;
+  if (!project.github) {
+    card.innerHTML = `<div class="card-body dim small">Sem repositório do GitHub ligado. Coloque <code>dono/repo</code> no campo acima, ou uma pasta com remote do GitHub, pra README, issues, PRs, commits e CI entrarem no contexto.</div>`;
+    return;
+  }
+  card.innerHTML = `<div class="card-head"><h2>GitHub</h2><span class="grow"></span><span class="dim small">carregando…</span></div>`;
+  let r;
+  try {
+    r = await api(`/api/projects/${project.id}/github${novo ? '?novo=1' : ''}`);
+  } catch (err) {
+    r = { erro: err.message };
+  }
+  const f = r.foto;
+  const ci = f?.ci?.find((x) => x.branch === f.branchPadrao) || f?.ci?.[0];
+  const corCi = ci?.conclusao === 'success' ? 'var(--green)' : ci?.conclusao === 'failure' ? 'var(--red)' : 'var(--amber)';
+  card.innerHTML = `
+    <div class="card-head">
+      <h2>GitHub</h2>
+      <a class="chip mono" href="${esc(f?.url || `https://github.com/${project.github}`)}" target="_blank" rel="noreferrer">${esc(project.github)}</a>
+      ${f ? `<span class="chip">${f.privado ? 'privado' : 'público'}</span>` : ''}
+      ${ci ? `<span class="chip" style="color:${corCi};border-color:${corCi}">CI ${esc(ci.conclusao || ci.status)}</span>` : ''}
+      <span class="grow"></span>
+      ${f ? `<span class="dim small">foto de ${fmtDate(f.em)}</span>` : ''}
+      <button class="btn sm" id="gh-atualizar">Atualizar</button>
+    </div>
+    <div class="card-body">
+      ${r.erro ? `<div class="banner">${esc(r.erro)}</div>` : ''}
+      ${f ? `
+        <div class="grid" style="grid-template-columns:1fr 1fr;gap:14px">
+          <div><div class="dim small">PRs abertos (${f.prs.length})</div>${f.prs.slice(0, 6).map((p) => `<div class="small">#${p.numero} ${esc(p.titulo)}${p.rascunho ? ' <span class="dim">[rascunho]</span>' : ''}</div>`).join('') || '<div class="dim small">nenhum</div>'}</div>
+          <div><div class="dim small">Issues abertas (${f.issues.length})</div>${f.issues.slice(0, 6).map((i) => `<div class="small">#${i.numero} ${esc(i.titulo)}</div>`).join('') || '<div class="dim small">nenhuma</div>'}</div>
+        </div>
+        <div class="dim small" style="margin-top:10px">Últimos commits</div>
+        ${f.commits.slice(0, 5).map((c) => `<div class="small"><span class="mono">${esc(c.sha)}</span> ${esc(c.msg)} <span class="dim">${fmtDate(c.data)}</span></div>`).join('') || '<div class="dim small">nenhum</div>'}
+        <p class="dim small" style="margin:10px 0 0">Isso entra no contexto do projeto no chat e na voz, e atualiza sozinho a cada 15 min.</p>` : ''}
+    </div>`;
+  $('#gh-atualizar').onclick = () => renderGithubCard(project, true);
+}
+
 async function renderProjectDetail(project) {
   const box = $('#proj-detail');
   if (!box) return;
@@ -1866,7 +1956,15 @@ async function renderProjectDetail(project) {
     api(`/api/search/status?projectId=${encodeURIComponent(project.id)}`).catch(() => null),
   ]);
 
-  setTimeout(() => renderPermissaoCard(project.id));
+  setTimeout(() => {
+    renderPermissaoCard(project.id);
+    renderGithubCard(project);
+    // Sugestões do campo: teus repos (se o gh estiver logado).
+    api('/api/github/repos').then((repos) => {
+      const dl = $('#gh-repos');
+      if (dl) dl.innerHTML = repos.map((r) => `<option value="${esc(r.repo)}">`).join('');
+    }).catch(() => {});
+  });
   box.innerHTML = `
     <div class="card">
       <div class="card-head">
@@ -1881,6 +1979,7 @@ async function renderProjectDetail(project) {
           <label class="field"><span>Nome</span><input id="p-name" value="${esc(project.name)}"></label>
           <label class="field"><span>Caminho local (pra ler o repo)</span><input id="p-path" value="${esc(project.path || '')}" placeholder="/Users/..."></label>
         </div>
+        <label class="field" style="margin-top:10px"><span>Repositório GitHub (dono/repo)</span><input id="p-github" value="${esc(project.github || '')}" placeholder="dono/repo ou URL" list="gh-repos"><datalist id="gh-repos"></datalist></label>
         <label class="field" style="margin-top:10px"><span>Descrição</span><textarea id="p-desc" rows="2">${esc(project.description || '')}</textarea></label>
         <label class="field" style="margin-top:10px"><span>Stack (separada por vírgula)</span><input id="p-stack" value="${esc((project.stack || []).join(', '))}"></label>
         <div class="row" style="margin-top:12px">
@@ -1889,6 +1988,8 @@ async function renderProjectDetail(project) {
         </div>
       </div>
     </div>
+
+    <div class="card" style="margin-top:14px" id="gh-card"></div>
 
     <div class="card" style="margin-top:14px" id="perm-card"></div>
 
@@ -1976,6 +2077,7 @@ async function renderProjectDetail(project) {
         body: {
           name: $('#p-name').value,
           path: $('#p-path').value,
+          github: $('#p-github').value.trim(),
           description: $('#p-desc').value,
           stack: $('#p-stack').value.split(',').map((s) => s.trim()).filter(Boolean),
         },

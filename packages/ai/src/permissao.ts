@@ -85,7 +85,7 @@ export function precisaAprovar(
   if (!tool.requiresApproval) return false;
   // Desfazer mexe no que você aprovou antes; abrir app mexe no computador, fora do projeto;
   // missão põe IAs pra trabalhar e gastar. Sempre perguntam, até no modo total.
-  if (['undo_changes', 'open_app', 'start_mission'].includes(tool.name)) return true;
+  if (['undo_changes', 'open_app', 'start_mission', 'github_write'].includes(tool.name)) return true;
   if (modo === 'total') return false;
   if (modo === 'automatico') return !EDICAO.has(tool.name);
   return true;
