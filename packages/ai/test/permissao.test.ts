@@ -61,3 +61,10 @@ test('desligar o total volta pro modo salvo', () => {
   assert.deepEqual(projetosEmTotal(), []);
   assert.deepEqual(desligarTotal(), []);
 });
+
+test('abrir aplicativo pergunta em qualquer modo, até no total', () => {
+  const abrir = { name: 'open_app', requiresApproval: true };
+  for (const modo of ['perguntar', 'automatico', 'total'] as const) {
+    assert.equal(precisaAprovar(abrir, { name: 'Visual Studio Code' }, modo), true);
+  }
+});

@@ -184,7 +184,9 @@ export async function gerar({ agora = new Date(), novo = false } = {}) {
 export function contextoDoResumo() {
   if (!ultimo || Date.now() - ultimo.em > 3 * 3600_000) return '';
   const linhas = ultimo.itens.slice(0, 8).map((i, n) => `${n + 1}. [${i.tipo}] ${i.titulo} (${i.onde})`);
-  return `## Resumo do dia (já falado pro usuário)\n${ultimo.texto}\nPrioridades em ordem:\n${linhas.join('\n') || 'nada pendente'}`;
+  return `## Resumo do dia (já falado pro usuário)\n${ultimo.texto}\nPrioridades em ordem:\n${linhas.join('\n') || 'nada pendente'}`
+    + '\nO usuário decide o que acontece no computador dele: sugira por onde começar e pergunte se ele quer ajuda. '
+    + 'Não abra app, não rode comando e não mexa em arquivo sem ele pedir.';
 }
 
 /** Pergunta sobre o dia ("o que tenho pra hoje?", "o que priorizar?"): vale gerar o resumo antes. */
