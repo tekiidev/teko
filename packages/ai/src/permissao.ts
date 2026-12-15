@@ -83,8 +83,9 @@ export function precisaAprovar(
 ): boolean {
   if (tool.name === 'run_command' && publica(String(args?.command || ''))) return true;
   if (!tool.requiresApproval) return false;
-  // Desfazer mexe no que você aprovou antes: sempre pergunta.
-  if (tool.name === 'undo_changes') return true;
+  // Desfazer mexe no que você aprovou antes; abrir app mexe no computador, fora do projeto.
+  // Os dois sempre perguntam, até no modo total.
+  if (tool.name === 'undo_changes' || tool.name === 'open_app') return true;
   if (modo === 'total') return false;
   if (modo === 'automatico') return !EDICAO.has(tool.name);
   return true;

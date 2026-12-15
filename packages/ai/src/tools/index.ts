@@ -157,7 +157,8 @@ export const TOOLS = [
       properties: { name: str('nome do aplicativo, como aparece no sistema') },
       required: ['name'],
     },
-    requiresApproval: false,
+    // Mexe no teu computador: sempre pergunta antes, em qualquer modo.
+    requiresApproval: true,
     // Não depende de projeto: vale também fora de uma pasta cadastrada.
     system: true,
     run: openApp,

@@ -38,3 +38,8 @@ test('sem projeto, ferramentas de arquivo são recusadas', async () => {
   assert.equal(r.ok, false);
   assert.match(r.output, /projeto ativo/);
 });
+
+test('open_app é marcada como ação que pede aprovação', async () => {
+  const { TOOLS } = await import('../src/tools/index.ts');
+  assert.equal(TOOLS.find((t) => t.name === 'open_app')?.requiresApproval, true);
+});
