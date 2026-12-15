@@ -14,6 +14,7 @@ import { criarDetectorGestos, detectorInterrupcao } from './gestos-chamada.js';
 import { criarAura } from './aura.js';
 import { criarDetectorEstalo } from './estalo.js';
 import { comandoLocal, comandoComChamadoParecido } from './comandos.js';
+import { centroDaTela } from './posicao.js';
 
 const API = 'http://127.0.0.1:4780/api';
 const ROTAS_VOZ = {
@@ -1138,11 +1139,18 @@ function aplicarAuraVisivel() {
   aura.repouso(auraLigada);
 }
 
+/**
+ * Ao abrir, a aura sempre vai pro centro da tela. Da posição guardada só vale o tamanho
+ * (quem mudou com as duas mãos continua com o tamanho escolhido). O desenho fica a 44%
+ * da altura da janela, então é esse ponto que vai pro meio da tela (igual ao Rust).
+ */
 async function restaurarAura() {
   try {
     const salvo = JSON.parse(localStorage.getItem(AURA_GUARDADA) || 'null');
-    if (salvo && Number.isFinite(salvo.x)) await aplicarGeo(salvo);
-  } catch { /* nada salvo */ }
+    if (!salvo || !Number.isFinite(salvo.largura) || !Number.isFinite(salvo.altura)) return;
+    const geo = await window.__TAURI__.core.invoke('aura_geometria');
+    await aplicarGeo(centroDaTela(geo, salvo.largura, salvo.altura));
+  } catch { /* nada salvo: o Rust já abriu no centro, no tamanho padrão */ }
 }
 
 // Um pedido de câmera por vez: dois juntos (abertura do app + "religar" ao fechar o mapa)
