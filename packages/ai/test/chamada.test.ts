@@ -51,7 +51,7 @@ test('chamada não conecta antes de ativar e não manda áudio de vigia', async 
       socket.readyState = 3;
     },
   });
-  const chamada = criarChamada(null, () => {
+  const chamada = criarChamada(null, {}, () => {
     abriu = true;
     return socket as any;
   });
@@ -89,4 +89,38 @@ test('chamada não conecta antes de ativar e não manda áudio de vigia', async 
   await assert.rejects(next, /cancelada/);
   assert.equal(socket.readyState, 3);
   assert.throws(() => pcm24(Buffer.alloc(100)));
+});
+
+test('chamada com voz clonada: pede texto e não pede voz do provedor', async () => {
+  const sent = [];
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: 1,
+    send: (s) => sent.push(JSON.parse(s)),
+    close: () => {
+      socket.readyState = 3;
+    },
+  });
+  const chamada = criarChamada(null, { texto: true }, () => socket as any);
+  const texto = [];
+  const audio = [];
+  const response = chamada.adapter({
+    apiKey: 'teste',
+    system: 'pt',
+    messages: [{ role: 'user', content: 'pergunta' }],
+    tools: [],
+    signal: new AbortController().signal,
+    onAudio: (d) => audio.push(d),
+    onDelta: (d) => texto.push(d),
+  });
+  socket.emit('open');
+  const sessao = sent.find((e) => e.type === 'session.update').session;
+  assert.deepEqual(sessao.output_modalities, ['text']);
+  assert.equal(sessao.audio.output, undefined);
+  socket.emit('message', JSON.stringify({ type: 'response.output_text.delta', delta: 'Oi, ' }));
+  socket.emit('message', JSON.stringify({ type: 'response.output_text.delta', delta: 'tudo certo.' }));
+  socket.emit('message', JSON.stringify({ type: 'response.done', response: { status: 'completed', output: [] } }));
+  await response;
+  assert.equal(texto.join(''), 'Oi, tudo certo.');
+  assert.deepEqual(audio, []);
+  chamada.close();
 });
