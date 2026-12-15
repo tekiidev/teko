@@ -745,7 +745,15 @@ async function dispatch(req, res) {
     if (!repo) return json(res, 200, { repo: null, foto: null });
     try {
       const foto = url.searchParams.get('novo') === '1' ? await github.fotografar(repo) : github.fotoEmCache(repo) || await github.fotografar(repo);
-      return json(res, 200, { repo, foto });
+      const pasta = db.prepare('SELECT path FROM projects WHERE id = ?').get(id)?.path;
+      let sinc = null;
+      if (pasta) {
+        try {
+          sinc = await github.sincronia(pasta, repo);
+          github.guardarSincronia(pasta, repo, sinc);
+        } catch { /* sem rede: mostra só a foto */ }
+      }
+      return json(res, 200, { repo, foto, sincronia: sinc, sincroniaTexto: github.textoSincronia(sinc) });
     } catch (err) {
       return json(res, 200, { repo, foto: github.fotoEmCache(repo), erro: String(err?.message || err) });
     }

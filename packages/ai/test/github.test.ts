@@ -157,3 +157,57 @@ test('ferramentas do GitHub só aparecem com o gh instalado', () => {
     if (antes === undefined) delete process.env.GH_BIN; else process.env.GH_BIN = antes;
   }
 });
+
+test('local x GitHub: em dia, à frente, atrás, só local e divergiu', async () => {
+  const { sincronia, textoSincronia } = await import('../src/github.ts');
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'teko-sinc-'));
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: pasta, encoding: 'utf8' }).trim();
+  g('init', '-q', '-b', 'main');
+  g('config', 'user.email', 't@t');
+  g('config', 'user.name', 't');
+  fs.writeFileSync(path.join(pasta, 'a.txt'), '1');
+  g('add', '.');
+  g('commit', '-qm', 'um');
+  const primeiro = g('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(pasta, 'a.txt'), '2');
+  g('commit', '-qam', 'dois');
+  const segundo = g('rev-parse', 'HEAD');
+  try {
+    // GitHub no mesmo commit.
+    ghFalso([[/branches\/main/, `${segundo}\n`]]);
+    let s = await sincronia(pasta, 'eu/app');
+    assert.equal(s.estado, 'em-dia');
+    assert.match(textoSincronia(s), /em dia com o GitHub/);
+
+    // GitHub no commit anterior: 1 commit não enviado; mais um arquivo mexido.
+    fs.writeFileSync(path.join(pasta, 'b.txt'), 'novo');
+    ghFalso([[/branches\/main/, `${primeiro}\n`]]);
+    s = await sincronia(pasta, 'eu/app');
+    assert.deepEqual([s.estado, s.aFrente, s.atras, s.naoCommitados], ['a-frente', 1, 0, 1]);
+    assert.match(textoSincronia(s), /1 commit não enviado, 1 arquivo com mudança não commitada/);
+
+    // GitHub tem um commit que não existe aqui: pergunta pro compare.
+    const desconhecido = 'f'.repeat(40);
+    ghFalso([[/branches\/main/, `${desconhecido}\n`], [/compare/, { s: 'ahead', a: 3, b: 0 }]]);
+    s = await sincronia(pasta, 'eu/app');
+    assert.deepEqual([s.estado, s.atras, s.aFrente], ['atras', 3, 0]);
+    assert.match(textoSincronia(s), /3 commits no GitHub que não estão aqui/);
+
+    // Teu commit não está no GitHub e o GitHub andou: divergiu.
+    ghFalso([[/branches\/main/, `${desconhecido}\n`], [/compare/, new Error('HTTP 404: Not Found')]]);
+    s = await sincronia(pasta, 'eu/app');
+    assert.equal(s.estado, 'divergiu');
+    assert.match(textoSincronia(s), /cada um pro seu lado/);
+
+    // Branch que nunca subiu.
+    ghFalso([[/branches\/main/, new Error('HTTP 404: Branch not found')]]);
+    s = await sincronia(pasta, 'eu/app');
+    assert.equal(s.estado, 'so-local');
+    assert.match(textoSincronia(s), /branch só local/);
+
+    // Nada disso mexe na pasta: o arquivo novo continua só como mudança local.
+    assert.equal(g('status', '--porcelain'), '?? b.txt');
+  } finally {
+    fs.rmSync(pasta, { recursive: true, force: true });
+  }
+});

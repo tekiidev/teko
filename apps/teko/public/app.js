@@ -1931,6 +1931,7 @@ async function renderGithubCard(project, novo = false) {
     </div>
     <div class="card-body">
       ${r.erro ? `<div class="banner">${esc(r.erro)}</div>` : ''}
+      ${r.sincroniaTexto ? `<div class="small" style="margin-bottom:10px;color:${r.sincronia?.estado === 'em-dia' && !r.sincronia?.naoCommitados ? 'var(--green)' : 'var(--amber)'}">${esc(r.sincroniaTexto)}</div>` : ''}
       ${f ? `
         <div class="grid" style="grid-template-columns:1fr 1fr;gap:14px">
           <div><div class="dim small">PRs abertos (${f.prs.length})</div>${f.prs.slice(0, 6).map((p) => `<div class="small">#${p.numero} ${esc(p.titulo)}${p.rascunho ? ' <span class="dim">[rascunho]</span>' : ''}</div>`).join('') || '<div class="dim small">nenhum</div>'}</div>

@@ -288,3 +288,101 @@ export async function escreverNoGithub({ acao, repo, numero, titulo = '', corpo 
   }
   throw new Error(`ação desconhecida: ${acao} (use comentar ou criar_issue)`);
 }
+
+// ---------- local x GitHub ----------
+
+export interface Sincronia {
+  branch: string;
+  estado: 'em-dia' | 'a-frente' | 'atras' | 'divergiu' | 'so-local' | 'sem-git';
+  naoCommitados: number;
+  aFrente: number | null;
+  atras: number | null;
+  pr: { numero: number; titulo: string } | null;
+  em: string;
+}
+
+function gitLocal(pasta: string, args: string[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile('git', ['-C', pasta, ...args], { timeout: 8000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => resolve(err ? null : String(stdout).trim()));
+  });
+}
+
+/**
+ * Compara a pasta com o GitHub sem `git fetch` (não mexe em nada da pasta): o lado
+ * do GitHub vem pela API. Diz o que não foi commitado, o que não subiu e o que você não baixou.
+ */
+export async function sincronia(pasta: string, repo: string): Promise<Sincronia> {
+  const em = nowIso();
+  const base = { naoCommitados: 0, aFrente: null, atras: null, pr: null, em };
+  const branch = await gitLocal(pasta, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  const local = await gitLocal(pasta, ['rev-parse', 'HEAD']);
+  if (!branch || !local) return { ...base, branch: '', estado: 'sem-git' };
+  const status = await gitLocal(pasta, ['status', '--porcelain']);
+  const naoCommitados = status ? status.split('\n').filter(Boolean).length : 0;
+  const foto = fotoEmCache(repo);
+  const prAberto = foto?.prs.find((p) => p.branch === branch);
+  const pr = prAberto ? { numero: prAberto.numero, titulo: prAberto.titulo } : null;
+  const comum = { branch, naoCommitados, pr, em };
+
+  let remoto: string | null = null;
+  try {
+    remoto = String(await rodarGh(['api', `repos/${repo}/branches/${encodeURIComponent(branch)}`, '--jq', '.commit.sha'])).trim() || null;
+  } catch (err) {
+    if (/404|Not Found|Branch not found/i.test(err.message)) return { ...comum, estado: 'so-local', aFrente: null, atras: null };
+    throw err;
+  }
+  if (remoto === local) return { ...comum, estado: 'em-dia', aFrente: 0, atras: 0 };
+
+  // O commit do GitHub já existe aqui: conta direto no git local.
+  if (await gitLocal(pasta, ['cat-file', '-e', `${remoto}^{commit}`]) !== null) {
+    const contas = await gitLocal(pasta, ['rev-list', '--left-right', '--count', `${remoto}...HEAD`]);
+    const [atras, aFrente] = String(contas || '0 0').split(/\s+/).map(Number);
+    const estado = aFrente && atras ? 'divergiu' : aFrente ? 'a-frente' : atras ? 'atras' : 'em-dia';
+    return { ...comum, estado, aFrente, atras };
+  }
+  // Não existe aqui: o GitHub tem commits que você não baixou. Pergunta ao GitHub quanto.
+  try {
+    const c = await ghJson(['api', `repos/${repo}/compare/${local}...${remoto}`, '--jq', '{s: .status, a: .ahead_by, b: .behind_by}']);
+    // compare base...head: "ahead" = o GitHub está à frente do teu commit.
+    const atras = Number(c?.a || 0);
+    const aFrente = Number(c?.b || 0);
+    return { ...comum, estado: aFrente ? 'divergiu' : 'atras', aFrente, atras };
+  } catch {
+    // Teu commit não está no GitHub e o GitHub tem coisa nova: os dois andaram.
+    return { ...comum, estado: 'divergiu', aFrente: null, atras: null };
+  }
+}
+
+const sincronias = new Map<string, Sincronia>();
+const SINC_TTL_MS = 2 * 60_000;
+
+/** Do cache em memória; se velha, recalcula em segundo plano (o prompt nunca espera). */
+export function sincroniaAtual(pasta: string, repo: string) {
+  const chave = `${pasta}|${repo}`;
+  const s = sincronias.get(chave) || null;
+  if ((!s || Date.now() - new Date(s.em).getTime() > SINC_TTL_MS) && !atualizando.has(chave) && ghInstalado()) {
+    atualizando.add(chave);
+    sincronia(pasta, repo).then((n) => sincronias.set(chave, n)).catch(() => {}).finally(() => atualizando.delete(chave));
+  }
+  return s;
+}
+
+export function guardarSincronia(pasta: string, repo: string, s: Sincronia) {
+  sincronias.set(`${pasta}|${repo}`, s);
+}
+
+const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
+
+/** Uma linha pro contexto e pro painel. */
+export function textoSincronia(s: Sincronia | null) {
+  if (!s || s.estado === 'sem-git') return '';
+  const partes: string[] = [];
+  if (s.estado === 'em-dia') partes.push('em dia com o GitHub');
+  if (s.estado === 'so-local') partes.push('branch só local (nunca foi enviada)');
+  if (s.aFrente) partes.push(`${plural(s.aFrente, 'commit', 'commits')} não ${s.aFrente === 1 ? 'enviado' : 'enviados'}`);
+  if (s.atras) partes.push(`${plural(s.atras, 'commit', 'commits')} no GitHub que não ${s.atras === 1 ? 'está' : 'estão'} aqui`);
+  if (s.estado === 'divergiu' && s.aFrente == null) partes.push('local e GitHub andaram cada um pro seu lado');
+  if (s.naoCommitados) partes.push(`${plural(s.naoCommitados, 'arquivo', 'arquivos')} com mudança não commitada`);
+  if (s.pr) partes.push(`PR #${s.pr.numero} aberto desta branch`);
+  return `Local x GitHub (branch ${s.branch}): ${partes.join(', ')}`;
+}

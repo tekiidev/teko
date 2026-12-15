@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { apelido, periodo } from './resumo.js';
 import { execFileSync } from 'node:child_process';
 import { db, getSetting, safeJson } from './db.js';
-import { contextoGithub, fotoAtual } from './github.js';
+import { contextoGithub, fotoAtual, sincroniaAtual, textoSincronia } from './github.js';
 import { renderSkill, skillIndex, type Skill } from './skills.js';
 
 // Keep durable context small; details are retrieved from FTS5 for each prompt.
@@ -97,7 +97,9 @@ export function projectContext(projectId) {
   // O que está acontecendo no GitHub (do cache; se estiver velho, atualiza em segundo plano).
   if (project.github) {
     const gh = contextoGithub(fotoAtual(project.github));
-    if (gh) parts.push(gh);
+    // Com pasta e repo: o que está diferente entre os dois.
+    const sinc = project.path ? textoSincronia(sincroniaAtual(project.path, project.github)) : '';
+    if (gh || sinc) parts.push([gh, sinc].filter(Boolean).join('\n'));
   }
 
   const tree = repoTree(project.path);

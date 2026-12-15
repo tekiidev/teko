@@ -400,6 +400,7 @@ O Teko usa o `gh` já logado no teu computador (o token fica com o `gh`, não co
 
 - **Projeto ligado ao repo:** com pasta local, ele lê o `git remote` e liga sozinho. Sem pasta, coloque `dono/repo` no projeto ou use **Importar do GitHub** na aba Projetos, que lista teus repos (inclusive privados e de organizações).
 - **Contexto:** descrição, linguagens, CI da branch padrão, PRs e issues abertos, últimos commits e o começo do README entram no contexto do projeto, no chat e na voz. A foto fica em cache e atualiza a cada 15 min (`TEKO_GITHUB_TTL_MIN`).
+- **Local x GitHub:** projeto com pasta e repo mostra o que está diferente entre os dois: branch atual, arquivos não commitados, commits que não subiram, commits do GitHub que não estão na pasta e PR aberto da branch. Sem `git fetch`: o lado do GitHub vem pela API e a pasta não é alterada.
 - **Ferramentas:** `github_read` lê arquivo ou pasta de qualquer repo e branch sem clonar; `github_search` busca issues, PRs e código (a busca de código da API do GitHub não cobre todo repositório); `github_write` comenta ou cria issue e **sempre pergunta**, em qualquer modo.
 
 ## Busca local
