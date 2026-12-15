@@ -30,7 +30,7 @@ test('ferramentas do sistema só quando pedem pra abrir algo, ou na voz', () => 
   assert.equal(wantsSystemTools('abre o spotify', 'code'), true);
   assert.equal(wantsSystemTools('o que é uma closure?', 'code'), false);
   assert.equal(wantsSystemTools('qualquer coisa', 'voice'), true);
-  assert.deepEqual(toolDefs({ systemOnly: true }).map((t) => t.name), ['open_app']);
+  assert.deepEqual(toolDefs({ systemOnly: true }).map((t) => t.name), ['open_app', 'start_mission']);
 });
 
 test('sem projeto, ferramentas de arquivo são recusadas', async () => {

@@ -289,6 +289,8 @@ export async function* runChat({
   noCache = false,
   preferCli = false,
   crossReview = false,
+  /** Provedores que não podem responder (missões: quem critica é de outra empresa). */
+  evitarProvedores = [] as string[],
   chamada = null,
   confirmarFisicamente = false,
   economico = false,
@@ -331,7 +333,7 @@ export async function* runChat({
     plan.sort((a,b) => preco(a)-preco(b));
   }
   const contas = preferCli ? contasCli(profileId).filter(c => !modelHealth(c.modelId).cooldownUntil && !budgetStatus(c.modelId)) : [];
-  const usable = [...contas, ...plan.filter(c => c.status === 'ready' && (!crossReview || getModel(c.modelId)?.provider_id !== 'anthropic')).slice(0, maxAttempts)];
+  const usable = [...contas, ...plan.filter(c => c.status === 'ready' && (!crossReview || getModel(c.modelId)?.provider_id !== 'anthropic') && !evitarProvedores.includes(getModel(c.modelId)?.provider_id)).slice(0, maxAttempts)];
 
   if (chamada) {
     usable.length = 0;

@@ -273,6 +273,7 @@ const TITLES = {
   models: 'Modelos',
   connections: 'Conexões',
   map: 'Mapa de contexto',
+  missoes: 'Missões',
 };
 
 function setView(view) {
@@ -287,6 +288,7 @@ function setView(view) {
 
 function renderView() {
   if (state.view === 'chat') return mountChat();
+  if (state.view === 'missoes') return mountMissoes();
   if (state.view === 'usage') return mountUsage();
   if (state.view === 'projects') return mountProjects();
   if (state.view === 'bugs') return mountBugs();
@@ -299,6 +301,177 @@ function renderView() {
     });
     return;
   }
+}
+
+/* ---------------- missões ---------------- */
+
+const ESTADO_MISSAO = {
+  proposta: ['esperando tua aprovação', 'var(--amber)'],
+  fila: ['na fila', 'var(--cyan)'],
+  rodando: ['rodando', 'var(--accent)'],
+  pronta: ['pronta', 'var(--green)'],
+  falhou: ['parou', 'var(--red)'],
+  cancelada: ['cancelada', 'var(--dim)'],
+  interrompida: ['interrompida', 'var(--amber)'],
+};
+const ESTADO_PASSO = { pendente: '○', rodando: '◐', ok: '●', erro: '✕', pulado: '–' };
+
+function chipMissao(status) {
+  const [txt, cor] = ESTADO_MISSAO[status] || [status, 'var(--muted)'];
+  return `<span class="chip" style="color:${cor};border-color:${cor}">${esc(txt)}</span>`;
+}
+
+async function atualizarBadgeMissoes() {
+  try {
+    const lista = await api('/api/missoes');
+    const pendentes = lista.filter((m) => ['proposta', 'fila', 'rodando', 'interrompida'].includes(m.status)).length;
+    $('#badge-missoes').textContent = pendentes;
+    return lista;
+  } catch {
+    return null;
+  }
+}
+
+async function mountMissoes() {
+  const tipos = await api('/api/missoes/tipos');
+  const aberta = new Set();
+  $('#view').innerHTML = `
+    <div class="view-pad">
+      <div class="row wrap" style="margin-bottom:14px">
+        <p class="muted small" style="margin:0">O Teko divide a missão em passos e cada passo vai pra uma IA. Quem critica é sempre de outra empresa. Nada começa sem você aprovar, e código fica numa branch separada, sem merge.</p>
+        <span class="grow"></span>
+        <button class="btn primary sm" id="nova-missao">+ Nova missão</button>
+      </div>
+
+      <div class="card hidden" id="missao-form">
+        <div class="card-head"><h2>Nova missão</h2></div>
+        <div class="card-body">
+          <div class="grid" style="grid-template-columns:1fr 1fr">
+            <label class="field"><span>Tipo</span><select id="m-tipo">${tipos.map((t) => `<option value="${esc(t.tipo)}">${esc(t.nome)}</option>`).join('')}</select></label>
+            <label class="field"><span>Projeto</span><select id="m-projeto"><option value="">—</option>${state.projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>
+          </div>
+          <p class="muted small" id="m-desc" style="margin:8px 0 0"></p>
+          <label class="field" style="margin-top:10px"><span>Objetivo</span><textarea id="m-objetivo" rows="4" placeholder="O que a missão tem que entregar, com todo o contexto"></textarea></label>
+          <label class="field" style="margin-top:10px"><span>Pronto quando (opcional)</span><input id="m-pronto" placeholder="Ex.: testes passando e README atualizado"></label>
+          <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:10px">
+            <label class="field"><span>Teto de custo (US$)</span><input id="m-usd" type="number" min="0.1" step="0.1"></label>
+            <label class="field"><span>Teto de tempo (min)</span><input id="m-min" type="number" min="1" step="1"></label>
+          </div>
+          <button class="btn primary sm" style="margin-top:12px" id="m-criar">Criar proposta</button>
+        </div>
+      </div>
+
+      <div id="missoes-lista"></div>
+    </div>`;
+
+  const tipoAtual = () => tipos.find((t) => t.tipo === $('#m-tipo').value);
+  const mostrarTipo = () => {
+    const t = tipoAtual();
+    $('#m-desc').textContent = `${t.descricao} Passos: ${t.passos.join(' → ')}.`;
+    $('#m-usd').placeholder = String(t.tetoUsd);
+    $('#m-min').placeholder = String(t.tetoMin);
+  };
+  $('#m-tipo').onchange = mostrarTipo;
+  if (state.projectId) $('#m-projeto').value = state.projectId;
+  mostrarTipo();
+  $('#nova-missao').onclick = () => $('#missao-form').classList.toggle('hidden');
+  $('#m-criar').onclick = async () => {
+    const objetivo = $('#m-objetivo').value.trim();
+    if (!objetivo) return toast('Diga o objetivo da missão', 'err');
+    try {
+      const m = await api('/api/missoes', {
+        method: 'POST',
+        body: {
+          tipo: $('#m-tipo').value, objetivo, pronto: $('#m-pronto').value,
+          projectId: $('#m-projeto').value || null,
+          tetoUsd: Number($('#m-usd').value) || null, tetoMin: Number($('#m-min').value) || null,
+        },
+      });
+      $('#m-objetivo').value = '';
+      $('#m-pronto').value = '';
+      $('#missao-form').classList.add('hidden');
+      aberta.add(m.id);
+      toast('Proposta criada. Aprove pra começar.');
+      desenhar();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+
+  const detalhes = new Map();
+  async function desenhar() {
+    const lista = await atualizarBadgeMissoes();
+    if (!lista || state.view !== 'missoes') return;
+    await Promise.all([...aberta].map(async (id) => {
+      try { detalhes.set(id, await api(`/api/missoes/${id}`)); } catch { aberta.delete(id); }
+    }));
+    const alvo = $('#missoes-lista');
+    if (!alvo) return;
+    // Não redesenha um <details> aberto pelo usuário: guarda quais estavam abertos.
+    const abertos = new Set($$('#missoes-lista details[open]').map((d) => d.dataset.k));
+    alvo.innerHTML = lista.length ? lista.map((m) => cartaoMissao(m, aberta.has(m.id) ? detalhes.get(m.id) : null)).join('')
+      : '<div class="empty">Nenhuma missão ainda. Crie uma ou peça pro Teko no chat ou por voz.</div>';
+    $$('#missoes-lista details').forEach((d) => { if (abertos.has(d.dataset.k)) d.open = true; });
+  }
+
+  $('#missoes-lista').onclick = async (e) => {
+    const acao = e.target.closest('[data-acao]');
+    if (acao) {
+      const { acao: a, id } = acao.dataset;
+      if (a === 'cancelar' && !confirm('Cancelar a missão? O que já rodou fica registrado.')) return;
+      try {
+        await api(`/api/missoes/${id}/${a}`, { method: 'POST' });
+        aberta.add(id);
+        desenhar();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+      return;
+    }
+    const topo = e.target.closest('[data-abrir]');
+    if (topo) {
+      const id = topo.dataset.abrir;
+      if (aberta.has(id)) aberta.delete(id); else aberta.add(id);
+      desenhar();
+    }
+  };
+
+  desenhar();
+  const timer = setInterval(desenhar, 3000);
+  activeViewCleanup = () => clearInterval(timer);
+}
+
+function cartaoMissao(m, d) {
+  const botoes = [
+    m.status === 'proposta' ? `<button class="btn primary sm" data-acao="aprovar" data-id="${esc(m.id)}">Aprovar e começar</button>` : '',
+    ['interrompida', 'falhou'].includes(m.status) ? `<button class="btn sm" data-acao="retomar" data-id="${esc(m.id)}">Retomar</button>` : '',
+    ['proposta', 'fila', 'rodando', 'interrompida', 'falhou'].includes(m.status) ? `<button class="btn sm" data-acao="cancelar" data-id="${esc(m.id)}">Cancelar</button>` : '',
+  ].join('');
+  const corpo = d ? `
+    <div class="card-body">
+      <p class="small" style="margin:0 0 10px;white-space:pre-wrap">${esc(d.objetivo)}${d.pronto ? `\n<span class="muted">Pronto quando: ${esc(d.pronto)}</span>` : ''}</p>
+      ${d.passos.map((p) => `
+        <details data-k="${esc(p.id)}" style="margin:6px 0">
+          <summary class="small"><span class="mono">${ESTADO_PASSO[p.status] || '?'}</span> ${p.ordem + 1}. <b>${esc(p.titulo)}</b>
+            <span class="muted">${p.label ? `· ${esc(p.label)}` : ''}${p.ms ? ` · ${Math.round(p.ms / 1000)}s` : ''}${p.custo ? ` · ${fmtCost(p.custo)}` : ''}</span>
+            ${p.aviso ? `<span style="color:var(--amber)"> · ${esc(p.aviso)}</span>` : ''}</summary>
+          ${p.saida ? `<div class="msg small" style="margin-top:6px">${md(p.saida)}</div>` : ''}
+        </details>`).join('')}
+      ${d.erro ? `<div class="banner" style="margin-top:10px">${esc(d.erro)}</div>` : ''}
+      ${d.relatorio ? `<div style="margin-top:12px"><h3 style="margin:0 0 6px">Relatório</h3><div class="msg">${md(d.relatorio)}</div></div>` : ''}
+    </div>` : '';
+  return `
+    <div class="card" style="margin-bottom:10px">
+      <div class="card-head row wrap" style="gap:8px;cursor:pointer" data-abrir="${esc(m.id)}">
+        <h2 style="margin:0">${esc(m.titulo)}</h2>
+        <span class="chip">${esc(m.nomeTipo)}</span>
+        ${chipMissao(m.status)}
+        <span class="muted small mono">${m.feitos ?? '?'}/${m.total ?? '?'} passos · ${fmtCost(m.custo)} de ${fmtCost(m.teto_usd)} · ${fmtDate(m.created_at)}</span>
+        <span class="grow"></span>
+        ${botoes}
+      </div>
+      ${corpo}
+    </div>`;
 }
 
 /* ---------------- context map ---------------- */
@@ -2412,6 +2585,8 @@ $('#nav').addEventListener('click', (e) => {
     }, 60_000);
     // O Total também pode ser ligado pela CLI ou desligado pela ilha: confere sempre.
     setInterval(refreshPermissao, 5_000);
+    atualizarBadgeMissoes();
+    setInterval(() => state.view !== 'missoes' && atualizarBadgeMissoes(), 15_000);
     $('#total-badge').onclick = desligarTotal;
   } catch (err) {
     $('#view').innerHTML = `<div class="view-pad"><div class="banner">Falha ao carregar: ${esc(err.message)}</div></div>`;
