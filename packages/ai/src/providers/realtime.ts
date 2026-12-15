@@ -1,6 +1,9 @@
 import WebSocket from 'ws';
 
 export const REALTIME = 'gpt-realtime-2.1';
+// Voz do provedor quando a voz clonada está fora do ar. Masculina, pra ficar perto da clonada.
+// TEKO_REALTIME_VOICE troca (vozes do Realtime: alloy, ash, ballad, cedar, coral, echo, marin, sage, shimmer, verse).
+export const VOZ_PROVEDOR = process.env.TEKO_REALTIME_VOICE || 'cedar';
 
 // A aura grava mono 16-bit a 16 kHz. O Realtime recebe PCM sem cabeçalho, a 24 kHz.
 export function pcm24(wav: Buffer) {
@@ -71,7 +74,7 @@ export function criarChamada(
             instructions: system,
             audio: texto
               ? { input: { format, turn_detection: null } }
-              : { input: { format, turn_detection: null }, output: { format, voice: 'marin' } },
+              : { input: { format, turn_detection: null }, output: { format, voice: VOZ_PROVEDOR } },
             tools: (tools || []).map((t) => ({ type: 'function', ...t })),
           },
         });

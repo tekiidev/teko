@@ -190,7 +190,7 @@ npm run voz                     # abre o app (ícone na barra de menu)
 
 O modo chamada começa ligado. Desmarque **Modo chamada** no menu ou na ilha para usar a fila de texto e a síntese local. O servidor guarda essa preferência. O modo chamada exige uma chave OpenAI com acesso ao [Realtime](https://developers.openai.com/api/docs/models/gpt-realtime-2.1). O uso de áudio é cobrado pela API.
 
-Com a voz clonada no ar (`npm run voz:clone`), a chamada responde com ela: o Realtime ouve a fala e responde em texto, e o app manda cada frase pra voz clonada assim que ela termina de chegar. A primeira frase toca enquanto as próximas ainda são geradas. Com a voz clonada fora do ar, a chamada usa a voz do provedor.
+Com a voz clonada no ar (`npm run voz:clone`), a chamada responde com ela: o Realtime ouve a fala e responde em texto, e o app manda cada frase pra voz clonada assim que ela termina de chegar. A primeira frase toca enquanto as próximas ainda são geradas. Com a voz clonada fora do ar, a chamada usa a voz do provedor (`cedar`, masculina; `TEKO_REALTIME_VOICE` troca).
 
 A vigia roda no Mac. Quando “Teko” e a pergunta vêm juntos, só a pergunta transcrita segue para o provedor. Nas falas iniciadas após a ativação, o app espera o fim da fala e confere o locutor e os comandos locais antes de encaminhar o áudio. A resposta toca conforme chega. Cada fala abre uma conexão que termina após a resposta e as aprovações. O Teko preserva o contexto da conversa localmente e envia os turnos recentes ao provedor.
 
