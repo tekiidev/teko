@@ -141,7 +141,7 @@ export function speakable(text: string) {
     .slice(0, MAX_SPEAK_CHARS);
 }
 
-async function cloneOnline(url) {
+export async function cloneOnline(url) {
   try {
     const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(400) });
     return res.ok;

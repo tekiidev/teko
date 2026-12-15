@@ -1,6 +1,9 @@
 import WebSocket from 'ws';
 
 export const REALTIME = 'gpt-realtime-2.1';
+// Voz do provedor quando a voz clonada está fora do ar. Masculina, pra ficar perto da clonada.
+// TEKO_REALTIME_VOICE troca (vozes do Realtime: alloy, ash, ballad, cedar, coral, echo, marin, sage, shimmer, verse).
+export const VOZ_PROVEDOR = process.env.TEKO_REALTIME_VOICE || 'cedar';
 
 // A aura grava mono 16-bit a 16 kHz. O Realtime recebe PCM sem cabeçalho, a 24 kHz.
 export function pcm24(wav: Buffer) {
@@ -27,8 +30,10 @@ export function pcm24(wav: Buffer) {
 
 // Uma conexão por fala, mantida durante as rodadas de ferramentas e aprovações.
 // A conversa continua pelo histórico do Teko, sem deixar o microfone ligado ao provedor.
+// Com `texto`, o provedor ouve a fala mas responde em texto: quem fala é a voz clonada local.
 export function criarChamada(
   wav: Buffer | null,
+  { texto = false }: { texto?: boolean } = {},
   connect = (key: string) =>
     new WebSocket('wss://api.openai.com/v1/realtime?model=' + REALTIME, {
       headers: { Authorization: 'Bearer ' + key },
@@ -65,9 +70,11 @@ export function criarChamada(
           type: 'session.update',
           session: {
             type: 'realtime',
-            output_modalities: ['audio'],
+            output_modalities: [texto ? 'text' : 'audio'],
             instructions: system,
-            audio: { input: { format, turn_detection: null }, output: { format, voice: 'marin' } },
+            audio: texto
+              ? { input: { format, turn_detection: null } }
+              : { input: { format, turn_detection: null }, output: { format, voice: VOZ_PROVEDOR } },
             tools: (tools || []).map((t) => ({ type: 'function', ...t })),
           },
         });
@@ -119,6 +126,7 @@ export function criarChamada(
           if (e.type === 'error') return finish(new Error('Realtime: ' + (e.error?.code || 'erro do provedor')));
           if (e.type === 'response.output_audio.delta') onAudio(e.delta);
           if (e.type === 'response.output_audio_transcript.delta') onDelta(e.delta);
+          if (e.type === 'response.output_text.delta') onDelta(e.delta);
           if (e.type !== 'response.done') return;
           const r = e.response;
           if (r.status !== 'completed')

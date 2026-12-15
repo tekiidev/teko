@@ -242,7 +242,9 @@ fn centralizar_aura(app: &tauri::AppHandle) {
 /// centralizar a janela deixava a aura alta. Aqui o centro do desenho vai pro centro da tela.
 fn colocar_no_centro(aura: &tauri::WebviewWindow) {
     let _ = aura.set_size(tauri::LogicalSize::new(AURA_LARGURA, AURA_ALTURA));
-    let (Ok(escala), Ok(Some(tela))) = (aura.scale_factor(), aura.current_monitor()) else { return };
+    // No setup a janela ainda pode não saber em que tela está: usa a principal.
+    let tela = aura.current_monitor().ok().flatten().or_else(|| aura.primary_monitor().ok().flatten());
+    let (Ok(escala), Some(tela)) = (aura.scale_factor(), tela) else { return };
     let tp = tela.position().to_logical::<f64>(escala);
     let tt = tela.size().to_logical::<f64>(escala);
     let x = tp.x + (tt.width - AURA_LARGURA) / 2.0;

@@ -14,6 +14,8 @@ import { criarDetectorGestos, detectorInterrupcao } from './gestos-chamada.js';
 import { criarAura } from './aura.js';
 import { criarDetectorEstalo } from './estalo.js';
 import { comandoLocal, comandoComChamadoParecido } from './comandos.js';
+import { criarCortador } from './cortador.js';
+import { centroDaTela } from './posicao.js';
 
 const API = 'http://127.0.0.1:4780/api';
 const ROTAS_VOZ = {
@@ -657,7 +659,9 @@ async function responder(texto, meu, {faixa, falaId} = {}) {
     if (resposta == null || meu !== ciclo) return;
     mostrar('teko', resposta);
     try {
-      if (!voz.recebeuAudio) await falar(resposta, meu);
+      // Chamada com voz clonada: as frases já foram sendo faladas enquanto o texto chegava.
+      if (voz.erroFala) throw voz.erroFala;
+      if (!voz.recebeuAudio && !voz.falou) await falar(resposta, meu);
       if (meu === ciclo) mostrar('teko', resposta, 2500);
     } catch (err) {
       // A resposta veio; só a voz falhou. Deixa o texto na tela e explica o porquê.
@@ -761,6 +765,7 @@ async function pedirAprovacao(ev, meu) {
 /** Chat em streaming (app nativo): vê pedidos de aprovação no meio da resposta. */
 async function perguntarStream(texto, meu, voz) {
   let ultimoAudio = null;
+  let falante = null; // chamada com voz clonada: fala as frases enquanto o texto chega
   const { invoke, Channel } = window.__TAURI__.core;
   let resposta = '';
   let falha = null;
@@ -771,12 +776,14 @@ async function perguntarStream(texto, meu, voz) {
     let ev;
     try { ev = JSON.parse(dado); } catch { return; }
     if (ev.type === 'meta') sessionId = ev.sessionId;
+    else if (ev.type === 'voz') { if (ev.clonada) falante = falarEmFluxo(meu); }
     else if (ev.type === 'audio') { voz.recebeuAudio = true; ultimoAudio = audioChamada(ev.delta); }
-    else if (ev.type === 'delta') resposta += ev.text;
+    else if (ev.type === 'delta') { resposta += ev.text; falante?.adicionar(ev.text); }
     else if (ev.type === 'done' && typeof ev.text === 'string') resposta = ev.text;
     else if (ev.type === 'error') falha = ev.message;
     else if (ev.type === 'tool_call' && ev.requiresApproval) {
       await ultimoAudio;
+      await falante?.ocioso(); // termina de falar o que veio antes de perguntar
       if (meu !== ciclo) return;
       const ok = await pedirAprovacao(ev, meu);
       await invoke('approve_tool', { id: ev.id, approved: ok }).catch((err) => console.warn('[Teko] aprovação:', err));
@@ -791,6 +798,12 @@ async function perguntarStream(texto, meu, voz) {
   await invoke('chat_stream', { body: Array.from(corpo), onEvent: canal });
   await fila;
   await ultimoAudio;
+  // Espera a voz clonada terminar aqui dentro: enquanto isso a fala ainda conta como
+  // em curso, e falar por cima interrompe (igual ao áudio do provedor).
+  if (falante && meu === ciclo) {
+    if (!falha) mostrar('teko', resposta);
+    try { await falante.terminar(); voz.falou = true; } catch (err) { voz.erroFala = err; }
+  }
   if (meu !== ciclo) return null;
   if (falha) throw new Error(falha);
   return resposta;
@@ -845,7 +858,7 @@ function frases(texto) {
 }
 
 async function gerarFala(trecho) {
-  const bytes = await requisicaoLocal('speak', { text: trecho, local:opcoes.chamada }, 'application/json');
+  const bytes = await requisicaoLocal('speak', { text: trecho }, 'application/json');
   return audio().decodeAudioData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 }
 
@@ -904,6 +917,41 @@ async function falar(texto, meu) {
     if (meu !== ciclo) return;
   }
   pararFala();
+}
+
+/**
+ * Fala em fluxo (chamada com voz clonada): cada frase pronta vai pra voz clonada na hora.
+ * Uma geração por vez (o servidor da voz é um só); enquanto uma frase toca, a próxima já gera.
+ */
+function falarEmFluxo(meu) {
+  const cortador = criarCortador();
+  let geracao = Promise.resolve();
+  let fila = Promise.resolve();
+  let falou = false;
+  let erro = null;
+  const enfileirar = (frase) => {
+    const som = geracao.then(() => (meu === ciclo ? gerarFala(frase) : null));
+    geracao = som.catch(() => null);
+    fila = fila.then(async () => {
+      let s;
+      try { s = await som; } catch (err) { erro ??= err; return; }
+      if (!s || meu !== ciclo) return;
+      falou = true;
+      aura.estado = 'falando';
+      await tocar(s);
+    });
+  };
+  return {
+    adicionar(texto) { for (const f of cortador.adicionar(texto)) enfileirar(f); },
+    ocioso: () => fila,
+    async terminar() {
+      const resto = cortador.terminar();
+      if (resto) enfileirar(resto);
+      await fila;
+      if (meu === ciclo) pararFala();
+      if (erro && !falou) throw erro;
+    },
+  };
 }
 
 function pararFala() {
@@ -1140,11 +1188,18 @@ function aplicarAuraVisivel() {
   aura.repouso(auraLigada);
 }
 
+/**
+ * Ao abrir, a aura sempre vai pro centro da tela. Da posição guardada só vale o tamanho
+ * (quem mudou com as duas mãos continua com o tamanho escolhido). O desenho fica a 44%
+ * da altura da janela, então é esse ponto que vai pro meio da tela (igual ao Rust).
+ */
 async function restaurarAura() {
   try {
     const salvo = JSON.parse(localStorage.getItem(AURA_GUARDADA) || 'null');
-    if (salvo && Number.isFinite(salvo.x)) await aplicarGeo(salvo);
-  } catch { /* nada salvo */ }
+    if (!salvo || !Number.isFinite(salvo.largura) || !Number.isFinite(salvo.altura)) return;
+    const geo = await window.__TAURI__.core.invoke('aura_geometria');
+    await aplicarGeo(centroDaTela(geo, salvo.largura, salvo.altura));
+  } catch { /* nada salvo: o Rust já abriu no centro, no tamanho padrão */ }
 }
 
 // Um pedido de câmera por vez: dois juntos (abertura do app + "religar" ao fechar o mapa)

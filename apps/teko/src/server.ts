@@ -27,7 +27,7 @@ import { AJUDA } from '@teko/ai/help';
 import { criarChamada } from '@teko/ai/providers/realtime';
 import { apelido, gerar as gerarResumo, periodo, resumoAutomatico } from '@teko/ai/resumo';
 import { verificar, configurarLocutor, modoLocutor } from '@teko/ai/locutor';
-import { detectWake, speak, transcribe, voiceStatus } from '@teko/ai/voice';
+import { cloneOnline, detectWake, speak, transcribe, voiceSettings, voiceStatus } from '@teko/ai/voice';
 import { deleteSkill, findImportable, getSkill, importSkills, listSkills } from '@teko/ai/skills';
 import { syncModels } from '@teko/ai/sync';
 import * as google from '@teko/ai/connectors/google';
@@ -189,7 +189,12 @@ async function handleChat(req, res) {
   if (!text) return json(res, 400, { error: 'mensagem vazia' });
   const fala = body.profileId === 'voice' && body.falaId ? falas.get(body.falaId) : null;
   if (body.falaId && !fala) return json(res,409,{error:'Fala expirada. Tente novamente.'});
-  const chamada = fala && body.chamada && getSetting('chamada',true) ? criarChamada(fala.wav) : null;
+  // Na chamada, a voz clonada fala no lugar da voz do provedor (o Realtime responde em texto).
+  // Com a voz clonada fora do ar, volta pro áudio do provedor pra chamada não ficar muda.
+  const emChamada = Boolean(fala && body.chamada && getSetting('chamada', true));
+  const vozs = voiceSettings();
+  const vozClonada = emChamada && vozs.engine !== 'say' && (await cloneOnline(vozs.ttsUrl));
+  const chamada = emChamada ? criarChamada(fala.wav, { texto: vozClonada }) : null;
   if (fala) falas.delete(body.falaId);
 
   res.writeHead(200, {
@@ -203,6 +208,9 @@ async function handleChat(req, res) {
   res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
+
+  // O app fala o texto em frases enquanto ele chega (só na chamada com voz clonada).
+  if (chamada) res.write(`data: ${JSON.stringify({ type: 'voz', clonada: vozClonada })}\n\n`);
 
   if (fala) {
     emCurso.set(body.falaId, controller);
