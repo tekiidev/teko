@@ -1,3 +1,4 @@
+import { pareceAtual } from './web.js';
 import { rotear, perguntaRapida } from './tarefa.js';
 import fs from 'node:fs';
 import { db, newId, nowIso } from './db.js';
@@ -54,6 +55,7 @@ const plain = (t: string) => String(t || '').toLowerCase().normalize('NFD').repl
 /** Pedido de abrir/iniciar algo: só aí vale oferecer as ferramentas do sistema fora de um projeto. */
 export function wantsSystemTools(text: string, profileId: string | null) {
   if (profileId === 'voice') return true;
+  if (pareceAtual(text)) return true;
   return /\b(abr[aei]|abrir|abre|open|inici[ae]|iniciar|lan[cç]a|launch|executa|roda o app)\b/i.test(text);
 }
 
@@ -150,7 +152,9 @@ export async function* runTurn({
   // oferecer ferramentas desliga o cache de respostas.
   const disponiveis = projectPath ? toolDefs() : wantsSystemTools(text, profileId) ? toolDefs({ systemOnly: true }) : null;
 
-  const tools = rapida ? null : disponiveis;
+  // Pergunta rápida vai sem ferramentas (mais rápido e usa o cache), menos quando parece
+  // depender do mundo de agora ("quem é a cantora X"): aí leva a busca na web.
+  const tools = rapida ? (pareceAtual(text) ? toolDefs({ systemOnly: true }).filter((t) => t.name === 'web_search') : null) : disponiveis;
   let retrieved = '';
   if (project?.id && !rapida) {
     try {
