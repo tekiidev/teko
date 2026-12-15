@@ -4,6 +4,7 @@
 //   "Teko, brochar"            -> desliga a aura
 //   "Teko, ativar gestos"      -> liga a câmera dos gestos (desativar desliga)
 //   "Teko, autodestruir"       -> "Foi um prazer, senhor." e fecha o Teko
+//   "Teko, o que tenho pra hoje?" / "bom dia" -> resumo do dia (pendências e prioridade)
 // Só frase curta: "como eu abro o mapa neural no código?" continua indo pra IA.
 // As regras aceitam as variações que o reconhecimento de voz costuma ouvir.
 
@@ -45,6 +46,14 @@ const COMANDOS = [
     fala: 'Gestos ligados.',
     // ativar/ligar os gestos
     regra: /\b(lig|ativ)\w* (os )?gestos?\b/,
+  },
+  {
+    acao: 'resumo',
+    fala: 'Deixa eu ver o que tem pra hoje.',
+    max: 8,
+    // o que (eu) tenho pra (fazer) hoje, o que falta (fazer), o que priorizar, resumo do dia,
+    // bom dia / boa tarde / boa noite (sozinho ou com um nome)
+    regra: /\bo que (eu )?(tenho|tem|faco|vou fazer) (pra|para|de) (fazer )?hoje\b|\bo que (ainda )?falta( fazer)?$|\bo que (eu )?(devo )?prioriz|^prioridades?( de hoje| do dia)?$|\bresumo do dia\b|^(bom dia|boa tarde|boa noite)( \w+)?$/,
   },
   {
     acao: 'mapa',
@@ -102,7 +111,8 @@ export function comandoComChamadoParecido(texto) {
 /** Devolve { acao, fala } se o texto for um comando local, ou null. */
 export function comandoLocal(texto) {
   const t = normalizar(texto);
-  if (!t || t.split(' ').length > MAX_PALAVRAS) return null;
-  const achado = COMANDOS.find((c) => c.regra.test(t));
+  if (!t) return null;
+  const n = t.split(' ').length;
+  const achado = COMANDOS.find((c) => n <= (c.max || MAX_PALAVRAS) && c.regra.test(t));
   return achado ? { acao: achado.acao, fala: achado.fala } : null;
 }

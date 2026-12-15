@@ -25,6 +25,7 @@ import { compressionSettings } from '@teko/ai/compress';
 import { runTurn } from '@teko/ai/chat';
 import { AJUDA } from '@teko/ai/help';
 import { criarChamada } from '@teko/ai/providers/realtime';
+import { apelido, gerar as gerarResumo, periodo, resumoAutomatico } from '@teko/ai/resumo';
 import { verificar, configurarLocutor, modoLocutor } from '@teko/ai/locutor';
 import { detectWake, speak, transcribe, voiceStatus } from '@teko/ai/voice';
 import { deleteSkill, findImportable, getSkill, importSkills, listSkills } from '@teko/ai/skills';
@@ -161,6 +162,8 @@ function publicBootstrap() {
       compression: compressionSettings(),
       budgets,
       globalNotes: getSetting('globalNotes', ''),
+      apelido: apelido(),
+      resumoAutomatico: resumoAutomatico(),
       keyHints,
     },
     google: google.status(),
@@ -465,6 +468,12 @@ async function readBody(req, limit) {
 
 async function handleVoice(req, res, action, method) {
   if (action === 'status' && method === 'GET') return json(res, 200, await voiceStatus());
+  // Resumo do dia: o app fala ao abrir, quando o Mac acorda e no comando "o que tenho pra hoje".
+  if (action === 'resumo' && method === 'POST') {
+    const body = await readJson(req).catch(() => ({}));
+    const r = await gerarResumo({ novo: Boolean(body.novo) });
+    return json(res, 200, { texto: r.texto, itens: r.itens, automatico: resumoAutomatico(), periodo: periodo() });
+  }
   if (action === 'opcoes' && method === 'POST') {
     const body = await readJson(req);
     if (typeof body.chamada === 'boolean') setSetting('chamada',body.chamada);
@@ -1082,6 +1091,8 @@ async function dispatch(req, res) {
   if (resource === 'settings' && method === 'PUT') {
     const body = await readJson(req);
     if ('globalNotes' in body) setSetting('globalNotes', String(body.globalNotes || ''));
+    if ('apelido' in body) setSetting('apelido', String(body.apelido || '').trim().slice(0, 40));
+    if ('resumoAutomatico' in body) setSetting('resumoAutomatico', body.resumoAutomatico !== false);
     if ('router' in body) setSetting('router', body.router || {});
     if ('budgets' in body) setSetting('budgets', body.budgets || {});
     if ('compression' in body) {

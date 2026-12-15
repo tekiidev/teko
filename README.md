@@ -186,6 +186,15 @@ npm start                       # o servidor do Teko precisa estar rodando
 npm run voz                     # abre o app (ícone na barra de menu)
 ```
 
+### Resumo do dia
+
+O Teko puxa a conversa: cumprimenta pelo horário e pelo apelido, diz o que está pendente e sugere por onde começar. Ele fala sozinho ao abrir o app e quando o Mac acorda, no máximo uma vez por período (manhã, tarde, noite), sem interromper conversa. Também responde a "Teko, o que tenho pra hoje?", "o que falta?", "o que priorizar?" e "bom dia".
+
+- Fontes: PRs abertos seus e pedindo sua revisão, e issues suas (via `gh`, fora as com label `backlog`), mais os bugs abertos do Teko
+- Ordem: revisão esperando você, PR esperando merge, bug crítico ou alto, issue mais mexida
+- Sem IA: regras fixas, na hora. Depois dá pra perguntar "por quê?" ou "e depois?": o resumo entra no contexto da voz
+- Apelido e liga/desliga em **Conexões > Preferências permanentes** no painel
+
 ### Modo chamada
 
 O modo chamada começa ligado. Desmarque **Modo chamada** no menu ou na ilha para usar a fila de texto e a síntese local. O servidor guarda essa preferência. O modo chamada exige uma chave OpenAI com acesso ao [Realtime](https://developers.openai.com/api/docs/models/gpt-realtime-2.1). O uso de áudio é cobrado pela API.
