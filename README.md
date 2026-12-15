@@ -394,6 +394,15 @@ Pra tarefa maior que uma resposta, o Teko monta uma **missão**: objetivo, tipo,
 - No painel, a aba **Missões** mostra a fila, cada passo com modelo, custo, tempo e saída, e o relatório final.
 - Por enquanto uma missão por vez, passos em sequência. Time em paralelo, rodar com o computador desligado e placar das IAs estão nas issues #177, #178 e #179.
 
+## GitHub no contexto dos projetos
+
+O Teko usa o `gh` já logado no teu computador (o token fica com o `gh`, não com o Teko).
+
+- **Projeto ligado ao repo:** com pasta local, ele lê o `git remote` e liga sozinho. Sem pasta, coloque `dono/repo` no projeto ou use **Importar do GitHub** na aba Projetos, que lista teus repos (inclusive privados e de organizações).
+- **Contexto:** descrição, linguagens, CI da branch padrão, PRs e issues abertos, últimos commits e o começo do README entram no contexto do projeto, no chat e na voz. A foto fica em cache e atualiza a cada 15 min (`TEKO_GITHUB_TTL_MIN`).
+- **Local x GitHub:** projeto com pasta e repo mostra o que está diferente entre os dois: branch atual, arquivos não commitados, commits que não subiram, commits do GitHub que não estão na pasta e PR aberto da branch. Sem `git fetch`: o lado do GitHub vem pela API e a pasta não é alterada.
+- **Ferramentas:** `github_read` lê arquivo ou pasta de qualquer repo e branch sem clonar; `github_search` busca issues, PRs e código (a busca de código da API do GitHub não cobre todo repositório); `github_write` comenta ou cria issue e **sempre pergunta**, em qualquer modo.
+
 ## Busca local
 
 O índice usa **FTS5 do próprio SQLite** (`unicode61`, sem acento), com BM25 e trechos destacados. Sem embeddings, sem serviço externo, sem dependência.
@@ -433,6 +442,10 @@ Pela API: `GET /api/skills`, `GET /api/skills/importable`, `POST /api/skills/imp
 | GET | `/api/search/status?projectId=` | estado do índice |
 | POST | `/api/search/index` | reindexar projeto |
 | GET | `/api/approvals` | aprovações pendentes |
+| GET | `/api/github/status` | `gh` instalado e logado |
+| GET | `/api/github/repos` | teus repositórios |
+| POST | `/api/github/importar` | repo vira projeto (`{ repo }`) |
+| GET | `/api/projects/:id/github` | foto do repo do projeto (`?novo=1` atualiza) |
 | GET | `/api/missoes/tipos` | tipos de missão e seus passos |
 | GET/POST | `/api/missoes` | listar e criar missão (nasce em "proposta") |
 | GET | `/api/missoes/:id` | missão com passos e relatório |

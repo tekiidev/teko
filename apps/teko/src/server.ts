@@ -26,6 +26,7 @@ import { runTurn } from '@teko/ai/chat';
 import { AJUDA } from '@teko/ai/help';
 import { criarChamada } from '@teko/ai/providers/realtime';
 import { apelido, gerar as gerarResumo, periodo, resumoAutomatico } from '@teko/ai/resumo';
+import * as github from '@teko/ai/github';
 import { PLAYBOOKS, aprovarMissao, cancelarMissao, criarMissao, iniciarMissoes, listarMissoes, missao, retomarMissao } from '@teko/ai/missoes';
 import { verificar, configurarLocutor, modoLocutor } from '@teko/ai/locutor';
 import { detectWake, speak, transcribe, voiceSettings, voiceStatus } from '@teko/ai/voice';
@@ -723,6 +724,41 @@ async function dispatch(req, res) {
     }
   }
 
+  // GitHub: lista teus repos, importa repo como projeto e mostra a foto do repo do projeto.
+  if (resource === 'github') {
+    try {
+      if (id === 'status' && method === 'GET') return json(res, 200, await github.status());
+      if (id === 'repos' && method === 'GET') return json(res, 200, await github.listarRepos({ novo: url.searchParams.get('novo') === '1' }));
+      if (id === 'importar' && method === 'POST') {
+        const body = await readJson(req);
+        const r = github.importarRepo(body.repo, { descricao: body.descricao || '' });
+        if (r.novo) github.fotografar(r.projeto.github).catch(() => {});
+        return json(res, r.novo ? 201 : 200, r);
+      }
+      if (id === 'ligar' && method === 'POST') return json(res, 200, { ligados: await github.ligarProjetos() });
+    } catch (err) {
+      return json(res, 400, { error: String(err?.message || err) });
+    }
+  }
+  if (resource === 'projects' && id && sub === 'github' && method === 'GET') {
+    const repo = github.repoDoProjeto(id);
+    if (!repo) return json(res, 200, { repo: null, foto: null });
+    try {
+      const foto = url.searchParams.get('novo') === '1' ? await github.fotografar(repo) : github.fotoEmCache(repo) || await github.fotografar(repo);
+      const pasta = db.prepare('SELECT path FROM projects WHERE id = ?').get(id)?.path;
+      let sinc = null;
+      if (pasta) {
+        try {
+          sinc = await github.sincronia(pasta, repo);
+          github.guardarSincronia(pasta, repo, sinc);
+        } catch { /* sem rede: mostra só a foto */ }
+      }
+      return json(res, 200, { repo, foto, sincronia: sinc, sincroniaTexto: github.textoSincronia(sinc) });
+    } catch (err) {
+      return json(res, 200, { repo, foto: github.fotoEmCache(repo), erro: String(err?.message || err) });
+    }
+  }
+
   // Missões: criar deixa em "proposta"; só aprovar põe na fila.
   if (resource === 'missoes') {
     try {
@@ -822,6 +858,8 @@ async function dispatch(req, res) {
         JSON.stringify(body.stack || []),
         nowIso(),
       );
+      // Pasta com remote do GitHub: o projeto já nasce ligado ao repositório.
+      if (body.path) github.ligarProjetos().catch(() => {});
       if (body.path) {
         setImmediate(() => {
           try {
@@ -842,6 +880,13 @@ async function dispatch(req, res) {
           fields.push(`${key} = ?`);
           params.push(body[key] || null);
         }
+      }
+      if ('github' in body) {
+        const repo = body.github ? github.repoDeUrl(body.github) : null;
+        if (body.github && !repo) return json(res, 400, { error: 'repositório inválido: use dono/repo ou a URL do GitHub' });
+        fields.push('github = ?');
+        params.push(repo);
+        if (repo) github.fotografar(repo).catch(() => {});
       }
       if ('stack' in body) {
         fields.push('stack = ?');
@@ -1286,6 +1331,12 @@ try {
 server.listen(PORT, HOST, () => {
   // Missão que estava rodando quando o Teko fechou volta como interrompida (você decide se retoma).
   try { iniciarMissoes(); } catch (err) { console.error('[missões]', err.message); }
+  // Liga os projetos com pasta ao repositório do GitHub (pelo git remote) e aquece a foto de cada um.
+  github.ligarProjetos()
+    .then(() => {
+      for (const p of db.prepare("SELECT github FROM projects WHERE github IS NOT NULL AND github != ''").all()) github.fotoAtual(p.github);
+    })
+    .catch((err) => console.error('[github]', err.message));
   console.log(`\n  teko v${APP_VERSION}`);
   console.log(`  http://${HOST}:${PORT}\n`);
 });

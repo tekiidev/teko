@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { apelido, periodo } from './resumo.js';
 import { execFileSync } from 'node:child_process';
 import { db, getSetting, safeJson } from './db.js';
+import { contextoGithub, fotoAtual, sincroniaAtual, textoSincronia } from './github.js';
 import { renderSkill, skillIndex, type Skill } from './skills.js';
 
 // Keep durable context small; details are retrieved from FTS5 for each prompt.
@@ -49,6 +50,7 @@ export function projectContext(projectId) {
       project.description ? `Descrição: ${project.description}` : null,
       stack.length ? `Stack: ${stack.join(', ')}` : null,
       project.path ? `Caminho local: ${project.path}` : null,
+      project.github ? `Repositório: github.com/${project.github}` : null,
     ]
       .filter(Boolean)
       .join('\n'),
@@ -90,6 +92,14 @@ export function projectContext(projectId) {
           .map((b) => `- [${b.severity}/${b.status}] ${b.title}${b.area ? ` (${b.area})` : ''}: ${clip(b.actual, 160)}`)
           .join('\n'),
     );
+  }
+
+  // O que está acontecendo no GitHub (do cache; se estiver velho, atualiza em segundo plano).
+  if (project.github) {
+    const gh = contextoGithub(fotoAtual(project.github));
+    // Com pasta e repo: o que está diferente entre os dois.
+    const sinc = project.path ? textoSincronia(sincroniaAtual(project.path, project.github)) : '';
+    if (gh || sinc) parts.push([gh, sinc].filter(Boolean).join('\n'));
   }
 
   const tree = repoTree(project.path);

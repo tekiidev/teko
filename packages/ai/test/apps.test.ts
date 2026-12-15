@@ -30,7 +30,10 @@ test('ferramentas do sistema só quando pedem pra abrir algo, ou na voz', () => 
   assert.equal(wantsSystemTools('abre o spotify', 'code'), true);
   assert.equal(wantsSystemTools('o que é uma closure?', 'code'), false);
   assert.equal(wantsSystemTools('qualquer coisa', 'voice'), true);
-  assert.deepEqual(toolDefs({ systemOnly: true }).map((t) => t.name), ['open_app', 'start_mission']);
+  // As do GitHub e da web dependem da máquina (gh instalado, chave da OpenAI).
+  const nomes = toolDefs({ systemOnly: true }).map((t) => t.name);
+  assert.deepEqual(nomes.filter((n) => !n.startsWith('github_') && n !== 'web_search'), ['open_app', 'start_mission']);
+  assert.ok(!nomes.includes('write_file'));
 });
 
 test('sem projeto, ferramentas de arquivo são recusadas', async () => {
