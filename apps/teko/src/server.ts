@@ -27,7 +27,7 @@ import { AJUDA } from '@teko/ai/help';
 import { criarChamada } from '@teko/ai/providers/realtime';
 import { apelido, gerar as gerarResumo, periodo, resumoAutomatico } from '@teko/ai/resumo';
 import * as github from '@teko/ai/github';
-import { PLAYBOOKS, aprovarMissao, cancelarMissao, criarMissao, iniciarMissoes, listarMissoes, missao, retomarMissao } from '@teko/ai/missoes';
+import { PLAYBOOKS, aprovarMissao, cancelarMissao, comandoDeTeste, criarMissao, iniciarMissoes, listarMissoes, missao, retomarMissao } from '@teko/ai/missoes';
 import { verificar, configurarLocutor, modoLocutor } from '@teko/ai/locutor';
 import { detectWake, speak, transcribe, voiceSettings, voiceStatus } from '@teko/ai/voice';
 import { deleteSkill, findImportable, getSkill, importSkills, listSkills } from '@teko/ai/skills';
@@ -766,6 +766,11 @@ async function dispatch(req, res) {
         return json(res, 200, PLAYBOOKS.map(({ tipo, nome, descricao, tetoUsd, tetoMin, precisaProjeto, passos }) =>
           ({ tipo, nome, descricao, tetoUsd, tetoMin, precisaProjeto: Boolean(precisaProjeto), passos: passos.map((p) => p.titulo) })));
       }
+      // Comando que o juiz do time rodaria nesse projeto (o painel mostra e deixa editar).
+      if (id === 'comando' && method === 'GET') {
+        const p = db.prepare('SELECT path FROM projects WHERE id = ?').get(url.searchParams.get('projectId') || '');
+        return json(res, 200, { comando: comandoDeTeste(p?.path || null) });
+      }
       if (!id && method === 'GET') {
         const projectId = url.searchParams.has('projectId') ? url.searchParams.get('projectId') || null : undefined;
         return json(res, 200, listarMissoes({ projectId }));
@@ -775,6 +780,7 @@ async function dispatch(req, res) {
         return json(res, 201, criarMissao({
           tipo: body.tipo, objetivo: body.objetivo, pronto: body.pronto, titulo: body.titulo,
           projectId: body.projectId || null, tetoUsd: body.tetoUsd, tetoMin: body.tetoMin,
+          ...('comando' in body ? { comando: body.comando } : {}),
         }));
       }
       if (id && !sub && method === 'GET') {

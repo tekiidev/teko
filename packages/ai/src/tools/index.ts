@@ -195,12 +195,12 @@ export const TOOLS = [
     name: 'start_mission',
     description:
       'Propõe uma missão: o Teko coordena IAs de empresas diferentes, uma conferindo a outra, e entrega um relatório. '
-      + 'Tipos: codigo (implementa numa branch separada, sem merge; precisa de projeto), negocios, brainstorm, hackathon, ideathon, maratona (treino). '
+      + 'Tipos: codigo (implementa numa branch separada, sem merge; precisa de projeto), time (código grande: até 3 agentes em paralelo, juiz roda os testes; precisa de projeto), negocios, brainstorm, hackathon, ideathon, maratona (treino). '
       + 'Use quando o pedido for grande o bastante pra valer um time; pra pergunta simples, responda direto. Só começa se o usuário aprovar.',
     parameters: {
       type: 'object',
       properties: {
-        tipo: { type: 'string', enum: ['codigo', 'negocios', 'brainstorm', 'hackathon', 'ideathon', 'maratona'] },
+        tipo: { type: 'string', enum: ['codigo', 'time', 'negocios', 'brainstorm', 'hackathon', 'ideathon', 'maratona'] },
         objetivo: str('o que a missão tem que entregar, com todo o contexto que o usuário deu'),
         pronto: str('como saber que ficou pronto (opcional)'),
         teto_usd: { type: 'number', description: 'teto de custo em dólares (opcional; padrão do tipo)' },
@@ -214,9 +214,9 @@ export const TOOLS = [
       const { aprovarMissao, criarMissao } = await import('../missoes.js');
       const m = criarMissao({ tipo: args.tipo, objetivo: args.objetivo, pronto: args.pronto, tetoUsd: args.teto_usd, projectId: ctx?.projectId || null });
       aprovarMissao(m.id);
-      return { ok: true, output: `Missão ${m.id} na fila: ${m.nomeTipo}, ${m.passos.length} passos, teto US$ ${m.teto_usd} e ${m.teto_min} min. Acompanhe no painel (Missões); o relatório sai lá.` };
+      return { ok: true, output: `Missão ${m.id} na fila: ${m.nomeTipo}, ${m.passos.length} passos, teto US$ ${m.teto_usd} e ${m.teto_min} min${m.comando ? `; o juiz vai rodar: ${m.comando}` : ''}. Acompanhe no painel (Missões); o relatório sai lá.` };
     },
-    preview: (args) => `missão ${args.tipo}: ${String(args.objetivo || '').slice(0, 500)}${args.teto_usd ? `\nteto US$ ${args.teto_usd}` : ''}`,
+    preview: (args) => `missão ${args.tipo}: ${String(args.objetivo || '').slice(0, 500)}${args.teto_usd ? `\nteto US$ ${args.teto_usd}` : ''}${args.tipo === 'time' ? '\no juiz roda os testes do projeto num worktree separado' : ''}`,
   },
   {
     name: 'github_read',

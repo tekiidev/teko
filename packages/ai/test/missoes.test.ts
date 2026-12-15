@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { db, newId, nowIso } from '../src/db.ts';
 import {
-  PLAYBOOKS, aprovarMissao, cancelarMissao, criarMissao, definirExecutores, esperarFila,
+  PLAYBOOKS, aprovarMissao, cancelarMissao, criarMissao, definicao, definirExecutores, esperarFila,
   iniciarMissoes, listarMissoes, missao, montarPrompt, playbook, prepararWorktree, resumoMissao, retomarMissao,
 } from '../src/missoes.ts';
 
@@ -31,7 +31,7 @@ test('todo playbook tem passos e quem critica olha pra trás', () => {
     assert.ok(pb.passos.length >= 2, pb.tipo);
     pb.passos.forEach((p, i) => (p.diferenteDe || []).forEach((d) => assert.ok(d < i, `${pb.tipo}: passo ${i} depende de ${d}`)));
   }
-  assert.deepEqual(PLAYBOOKS.map((p) => p.tipo), ['codigo', 'negocios', 'brainstorm', 'hackathon', 'ideathon', 'maratona']);
+  assert.deepEqual(PLAYBOOKS.map((p) => p.tipo), ['codigo', 'time', 'negocios', 'brainstorm', 'hackathon', 'ideathon', 'maratona']);
 });
 
 test('missão nasce parada esperando aprovação', async () => {
@@ -133,7 +133,7 @@ test('ao subir, missão que estava rodando vira interrompida', () => {
   assert.match(resumoMissao(fim), /interrompida/);
 });
 
-test('validações: tipo, objetivo, código sem projeto, aprovar duas vezes', () => {
+test('validações: tipo, objetivo, código sem projeto, aprovar duas vezes', async () => {
   assert.throws(() => criarMissao({ tipo: 'xyz', objetivo: 'a' }), /tipo de missão desconhecido/);
   assert.throws(() => criarMissao({ tipo: 'brainstorm', objetivo: '  ' }), /objetivo/);
   assert.throws(() => criarMissao({ tipo: 'codigo', objetivo: 'a' }), /projeto com pasta local/);
@@ -143,11 +143,15 @@ test('validações: tipo, objetivo, código sem projeto, aprovar duas vezes', ()
   aprovarMissao(m.id);
   assert.throws(() => aprovarMissao(m.id), /não dá pra aprovar/);
   assert.ok(listarMissoes().some((x) => x.id === m.id));
+  // Espera acabar com o executor falso: senão a missão segue com o de verdade depois do teste.
+  await esperarFila();
 });
 
 test('montarPrompt corta saída anterior gigante', () => {
   const pb = playbook('negocios');
-  const { prompt, system } = montarPrompt({ objetivo: 'o', pronto: 'p' }, pb, 1, [{ ordem: 0, titulo: 'Análise', label: 'GPT', saida: 'a'.repeat(20000) }]);
+  const passo = definicao({ ordem: 1, papel: 'criticar', titulo: 'Advogado do diabo' }, pb);
+  assert.match(passo.pede, /investidor cético/, 'passo antigo sem pede salvo vem do playbook');
+  const { prompt, system } = montarPrompt({ objetivo: 'o', pronto: 'p' }, pb, passo, [{ ordem: 0, titulo: 'Análise', label: 'GPT', saida: 'a'.repeat(20000) }]);
   assert.match(prompt, /\[cortado\]/);
   assert.match(prompt, /PRONTO QUANDO: p/);
   assert.match(system, /criticar/);
