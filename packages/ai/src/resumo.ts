@@ -36,12 +36,14 @@ export function resumoAutomatico(): boolean {
 }
 
 export type Item = {
-  tipo: 'revisao' | 'pr' | 'bug' | 'issue';
+  tipo: 'revisao' | 'pr' | 'bug' | 'issue' | 'missao';
   titulo: string;
   onde: string;
   url?: string;
   quando?: string;
   severidade?: string;
+  /** Missão: pronta (entregou), proposta (espera aprovação) ou parou (falhou ou interrompida). */
+  estado?: 'pronta' | 'proposta' | 'parou' | 'nuvem';
 };
 
 export type Fontes = {
@@ -49,6 +51,7 @@ export type Fontes = {
   prs: Item[];
   bugs: Item[];
   issues: Item[];
+  missoes?: Item[];
   ultimaConversa: string | null;
   github: boolean;
 };
@@ -91,6 +94,29 @@ async function doGithub() {
 
 const PESO: Record<string, number> = { critica: 0, crítica: 0, alta: 1, media: 2, média: 2, baixa: 3 };
 
+const MISSAO_ESTADO: Record<string, Item['estado']> = { pronta: 'pronta', proposta: 'proposta', falhou: 'parou', interrompida: 'parou', nuvem: 'nuvem' };
+
+/**
+ * Missões que pedem decisão: as que entregaram ou pararam nas últimas 24 h e as
+ * propostas da última semana. Tabela que ainda não existe = nenhuma missão.
+ */
+function doMissoes(agora = new Date()): Item[] {
+  try {
+    const dia = new Date(agora.getTime() - 86_400_000).toISOString();
+    const semana = new Date(agora.getTime() - 7 * 86_400_000).toISOString();
+    return db.prepare(
+      `SELECT m.titulo, m.status, m.updated_at, p.name AS projeto FROM missions m LEFT JOIN projects p ON p.id = m.project_id
+        WHERE (m.status IN ('pronta', 'falhou', 'interrompida') AND m.updated_at >= ?) OR (m.status = 'proposta' AND m.created_at >= ?)
+           OR m.status = 'nuvem'
+        ORDER BY m.updated_at DESC`,
+    ).all(dia, semana).map((m: any): Item => ({
+      tipo: 'missao', titulo: m.titulo, onde: m.projeto || 'sem projeto', quando: m.updated_at, estado: MISSAO_ESTADO[m.status],
+    }));
+  } catch {
+    return [];
+  }
+}
+
 function doTeko() {
   const bugs = db
     .prepare(
@@ -104,10 +130,21 @@ function doTeko() {
   const ultima = db
     .prepare(`SELECT title FROM sessions WHERE title != 'Nova conversa' ORDER BY updated_at DESC LIMIT 1`)
     .get() as any;
-  return { bugs, ultimaConversa: ultima?.title || null };
+  return { bugs, missoes: doMissoes(), ultimaConversa: ultima?.title || null };
+}
+
+/** Antes do resumo, busca o que terminou no GitHub Actions (no máximo 8 s; o resto fica pra depois). */
+async function atualizarNuvem() {
+  try {
+    const { acompanharNuvem } = await import('./nuvem.js');
+    await Promise.race([acompanharNuvem(), new Promise((r) => setTimeout(r, 8000).unref())]);
+  } catch {
+    /* sem gh ou sem rede */
+  }
 }
 
 export async function coletar(): Promise<Fontes> {
+  await atualizarNuvem();
   const teko = doTeko();
   try {
     return { ...(await doGithub()), ...teko, github: true };
@@ -119,7 +156,10 @@ export async function coletar(): Promise<Fontes> {
 /** Ordem fixa: quem espera você, o que só falta seu merge, bug grave, issue mais mexida. */
 export function prioridades(f: Fontes): Item[] {
   const graves = f.bugs.filter((b) => (PESO[b.severidade] ?? 2) <= 1);
-  return [...f.revisoes, ...f.prs, ...graves, ...f.issues.slice(0, 3), ...f.bugs.filter((b) => !graves.includes(b))];
+  const missoes = f.missoes || [];
+  const estado = (e: Item['estado']) => missoes.filter((m) => m.estado === e);
+  return [...f.revisoes, ...f.prs, ...estado('pronta'), ...graves, ...estado('proposta'), ...estado('parou'),
+    ...f.issues.slice(0, 3), ...f.bugs.filter((b) => !graves.includes(b))];
 }
 
 const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
@@ -147,6 +187,9 @@ function porQue(i: Item) {
   if (i.tipo === 'revisao') return `pela revisão de ${i.titulo}, porque tem gente esperando`;
   if (i.tipo === 'pr') return `pelo merge de ${i.titulo}, que já tá pronto`;
   if (i.tipo === 'bug') return `pelo bug ${i.titulo}, no ${i.onde}`;
+  if (i.tipo === 'missao' && i.estado === 'pronta') return `pela missão ${i.titulo}, que terminou e espera tua revisão`;
+  if (i.tipo === 'missao' && i.estado === 'proposta') return `pela missão ${i.titulo}, que espera tua aprovação pra começar`;
+  if (i.tipo === 'missao') return `pela missão ${i.titulo}, que parou e você decide se retoma`;
   return `pela issue ${i.titulo}, no ${i.onde}`;
 }
 
@@ -155,6 +198,15 @@ export function texto(f: Fontes, { agora = new Date(), nome = apelido() } = {}) 
   const partes = [`${saudacao(agora)}${nome ? `, ${nome}` : ''}!`];
   if (f.revisoes.length) partes.push(`${plural(f.revisoes.length, 'PR esperando', 'PRs esperando')} tua revisão: ${resumoDe(f.revisoes)}.`);
   if (f.prs.length) partes.push(`${plural(f.prs.length, 'PR teu esperando', 'PRs teus esperando')} merge: ${resumoDe(f.prs)}.`);
+  const missoes = f.missoes || [];
+  const prontas = missoes.filter((m) => m.estado === 'pronta');
+  const propostas = missoes.filter((m) => m.estado === 'proposta');
+  const pararam = missoes.filter((m) => m.estado === 'parou');
+  if (prontas.length) partes.push(`${plural(prontas.length, 'missão entregou', 'missões entregaram')}: ${lista(prontas)}.`);
+  if (propostas.length) partes.push(`${plural(propostas.length, 'missão esperando', 'missões esperando')} tua aprovação: ${lista(propostas)}.`);
+  const nuvem = missoes.filter((m) => m.estado === 'nuvem');
+  if (nuvem.length) partes.push(`${plural(nuvem.length, 'missão ainda rodando', 'missões ainda rodando')} no GitHub: ${lista(nuvem)}.`);
+  if (pararam.length) partes.push(`${plural(pararam.length, 'missão parou', 'missões pararam')}: ${lista(pararam)}.`);
   if (f.bugs.length) partes.push(`${plural(f.bugs.length, 'bug aberto', 'bugs abertos')}, o principal é ${f.bugs[0].titulo}.`);
   if (f.issues.length) partes.push(`${plural(f.issues.length, 'issue aberta', 'issues abertas')}, a mais mexida é ${f.issues[0].titulo}, no ${f.issues[0].onde}.`);
   const primeiro = prioridades(f)[0];

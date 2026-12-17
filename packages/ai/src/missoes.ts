@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { db, ensureColumns, newId, nowIso, safeJson } from './db.js';
 import { DATA_DIR } from './config.js';
+import { PEDIDO_DE_NOTAS, escolherAutor, lerNotas, registrar, registrarTestes } from './placar.js';
 
 /**
  * Missões: o Teko como orquestrador. Um pedido vira uma missão com objetivo, tipo,
@@ -65,10 +66,12 @@ CREATE INDEX IF NOT EXISTS idx_mission_steps ON mission_steps(mission_id, ordem)
 ensureColumns('mission_steps', { pede: 'TEXT', perfil: 'TEXT', diferente_de: 'TEXT', grupo: 'INTEGER', branch: 'TEXT', pasta: 'TEXT' });
 // Comando que o juiz roda no worktree (aparece antes da aprovação).
 ensureColumns('missions', { comando: 'TEXT' });
+// Missão no GitHub Actions (#178): onde roda, repositório, run e PR.
+ensureColumns('missions', { onde: 'TEXT', repo: 'TEXT', run_id: 'TEXT', run_url: 'TEXT', pr_url: 'TEXT' });
 
 // ---------- playbooks ----------
 
-export type Papel = 'gerar' | 'criticar' | 'sintetizar' | 'codigo' | 'dividir' | 'juiz';
+export type Papel = 'gerar' | 'criticar' | 'sintetizar' | 'codigo' | 'dividir' | 'juiz' | 'nuvem';
 
 export interface Passo {
   papel: Papel;
@@ -191,18 +194,27 @@ export interface ResultadoTexto { texto: string; modelId: string; providerId: st
 export interface ResultadoCodigo { ok: boolean; saida: string; custo: number; branch: string; pasta: string }
 
 export interface Executores {
-  texto(a: { perfil: string; system: string; prompt: string; evitar: string[]; signal: AbortSignal; projectId: string | null }): Promise<ResultadoTexto>;
+  texto(a: { perfil: string; system: string; prompt: string; evitar: string[]; signal: AbortSignal; projectId: string | null; tipo?: string; papel?: Papel }): Promise<ResultadoTexto>;
   codigo(a: { missao: any; tarefa: string; root: string; signal: AbortSignal; destino?: { branch: string; pasta: string }; rotulo?: string }): Promise<ResultadoCodigo>;
   juiz(a: { missao: any; agentes: any[]; root: string; signal: AbortSignal }): Promise<ResultadoCodigo>;
 }
 
-async function textoPadrao({ perfil, system, prompt, evitar, signal, projectId }): Promise<ResultadoTexto> {
+/** Quem gera: o placar pode trocar o primeiro da fila pelo que tira nota melhor nesse tipo de missão. */
+async function autorPeloPlacar(perfil: string, tipo: string | undefined, evitar: string[]) {
+  if (!tipo) return null;
+  const { planRoute } = await import('./router.js');
+  const prontos = planRoute({ profileId: perfil }).filter((c) => c.status === 'ready' && !evitar.includes(c.providerId)).map((c) => c.modelId);
+  return escolherAutor(prontos, tipo);
+}
+
+async function textoPadrao({ perfil, system, prompt, evitar, signal, projectId, tipo, papel }): Promise<ResultadoTexto> {
   const { runChat } = await import('./router.js');
   const { recordUsage } = await import('./usage.js');
+  const modelId = papel === 'gerar' || papel === 'sintetizar' ? await autorPeloPlacar(perfil, tipo, evitar) : null;
   const tentar = async (evitarProvedores: string[]) => {
     let done = null;
     let erro = '';
-    for await (const ev of runChat({ profileId: perfil, system, messages: [{ role: 'user', content: prompt }], signal, noCache: true, maxTokens: 8000, evitarProvedores })) {
+    for await (const ev of runChat({ profileId: perfil, modelId, system, messages: [{ role: 'user', content: prompt }], signal, noCache: true, maxTokens: 8000, evitarProvedores })) {
       if (ev.type === 'done') done = ev;
       else if (ev.type === 'error') erro = ev.message;
     }
@@ -269,7 +281,7 @@ async function codigoPadrao({ missao, tarefa, root, signal, destino, rotulo = ''
   const { branch, pasta } = await prepararWorktree(missao, root, destino);
   if (!destino) db.prepare('UPDATE missions SET branch = ?, pasta = ?, updated_at = ? WHERE id = ?').run(branch, pasta, nowIso(), missao.id);
   const { delegateAgent } = await import('./tools/agent.js');
-  const r: any = await delegateAgent({ task: tarefa }, { root: pasta, projectId: missao.project_id, sessionId: null, signal });
+  const r: any = await delegateAgent({ task: tarefa }, { root: pasta, projectId: missao.project_id, sessionId: null, signal, tipo: missao.tipo, missionId: missao.id });
   // Guarda o trabalho na branch (só local: nada de push nem merge).
   const commit = await commitar(pasta, `missão: ${missao.titulo}${rotulo ? ` (${rotulo})` : ''}`, branch);
   return { ok: Boolean(r.ok), saida: `${r.output}\n\n${commit}`, custo: Number(r.custo || 0), branch, pasta };
@@ -346,6 +358,8 @@ async function juizPadrao({ missao, agentes, root, signal }): Promise<ResultadoC
 
   // 2. Testes; se falhar, o Claude Code corrige uma vez com a saída na mão.
   let teste = missao.comando ? await rodarComando(missao.comando, pasta, signal) : null;
+  // Placar: a primeira rodada é a que conta (depois da correção, o mérito é dividido).
+  if (teste && !signal.aborted) registrarTestes({ autor: 'anthropic/claude-code', tipo: missao.tipo, ok: teste.ok, missionId: missao.id, projectId: missao.project_id });
   if (teste && !teste.ok && !signal.aborted) {
     linhas.push(`TESTES: falharam (${Math.round(teste.ms / 1000)} s). Pedindo uma correção.`);
     const { delegateAgent } = await import('./tools/agent.js');
@@ -366,7 +380,7 @@ async function juizPadrao({ missao, agentes, root, signal }): Promise<ResultadoC
   if (process.env.TEKO_AGENT_REVIEW === '0') linhas.push('REVISÃO: desligada (TEKO_AGENT_REVIEW=0)');
   else try {
     const { reviewDiff } = await import('./agents/review.js');
-    const rev: any = await reviewDiff({ task: missao.objetivo, diff: diff.length > 60_000 ? `${diff.slice(0, 60_000)}\n[diff truncado]` : diff, projectId: missao.project_id });
+    const rev: any = await reviewDiff({ task: missao.objetivo, diff: diff.length > 60_000 ? `${diff.slice(0, 60_000)}\n[diff truncado]` : diff, projectId: missao.project_id, tipo: missao.tipo, missionId: missao.id });
     custo += Number(rev.cost || 0);
     if (rev.skipped) linhas.push(`REVISÃO: pulada (${rev.skipped})`);
     else if (!rev.review) linhas.push(`REVISÃO (${rev.label}): resposta fora do formato`);
@@ -394,7 +408,7 @@ export function definirExecutores(e: Partial<Executores> | null) {
 
 // ---------- missões ----------
 
-const STATUS_ATIVOS = ['fila', 'rodando'];
+const STATUS_ATIVOS = ['fila', 'rodando', 'nuvem'];
 
 function linhaMissao(id: string) {
   return db.prepare('SELECT * FROM missions WHERE id = ?').get(id) || null;
@@ -425,31 +439,37 @@ const titular = (objetivo: string) => {
   return t.length > 70 ? `${t.slice(0, 67)}…` : t;
 };
 
+/** Missão de código no GitHub Actions (#178): um passo só, que roda lá. */
+const PASSO_NUVEM = { papel: 'nuvem', titulo: 'No GitHub Actions: Claude Code, testes, revisão e PR', perfil: 'code', pede: 'Rodar a missão no GitHub Actions.' };
+
 /** Cria a missão parada em "proposta": nada roda até alguém aprovar. */
-export function criarMissao({ tipo, objetivo, pronto = '', projectId = null, tetoUsd = null, tetoMin = null, titulo = '', comando = undefined }: {
-  tipo: string; objetivo: string; pronto?: string; projectId?: string | null; tetoUsd?: number | null; tetoMin?: number | null; titulo?: string; comando?: string | null;
+export function criarMissao({ tipo, objetivo, pronto = '', projectId = null, tetoUsd = null, tetoMin = null, titulo = '', comando = undefined, nuvem = false }: {
+  tipo: string; objetivo: string; pronto?: string; projectId?: string | null; tetoUsd?: number | null; tetoMin?: number | null; titulo?: string; comando?: string | null; nuvem?: boolean;
 }) {
   const pb = playbook(tipo);
   if (!pb) throw new Error(`tipo de missão desconhecido: ${tipo} (use ${PLAYBOOKS.map((p) => p.tipo).join(', ')})`);
   const alvo = String(objetivo || '').trim();
   if (!alvo) throw new Error('diga o objetivo da missão');
-  const projeto = projectId ? db.prepare('SELECT path FROM projects WHERE id = ?').get(projectId) : null;
-  if (pb.precisaProjeto && !projeto?.path) throw new Error('missão de código precisa de um projeto com pasta local');
+  const projeto = projectId ? db.prepare('SELECT path, github FROM projects WHERE id = ?').get(projectId) : null;
+  if (nuvem && tipo !== 'codigo') throw new Error('por enquanto só a missão de código roda no GitHub Actions');
+  if (nuvem && !projeto?.github) throw new Error('missão no GitHub Actions precisa de um projeto com repositório do GitHub');
+  if (pb.precisaProjeto && !nuvem && !projeto?.path) throw new Error('missão de código precisa de um projeto com pasta local');
   const teto = (v, padrao, max) => {
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? Math.min(n, max) : padrao;
   };
-  // Só o time roda comando (o juiz). Fica visível na proposta, antes de aprovar.
-  const cmd = tipo === 'time' ? (comando === undefined ? comandoDeTeste(projeto?.path) : String(comando || '').trim() || null) : null;
+  // Só o time (o juiz) e a nuvem rodam comando. Fica visível na proposta, antes de aprovar.
+  const cmd = tipo === 'time' || nuvem ? (comando === undefined ? comandoDeTeste(projeto?.path) : String(comando || '').trim() || null) : null;
   const id = newId('msn');
   const agora = nowIso();
-  db.prepare(`INSERT INTO missions (id, project_id, tipo, titulo, objetivo, pronto, status, teto_usd, teto_min, comando, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'proposta', ?, ?, ?, ?, ?)`).run(
+  db.prepare(`INSERT INTO missions (id, project_id, tipo, titulo, objetivo, pronto, status, teto_usd, teto_min, comando, onde, repo, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'proposta', ?, ?, ?, ?, ?, ?, ?)`).run(
     id, projectId, tipo, String(titulo || '').trim() || titular(alvo), alvo, String(pronto || '').trim(),
-    teto(tetoUsd, pb.tetoUsd, 50), teto(tetoMin, pb.tetoMin, 240), cmd, agora, agora,
+    // No Actions, o tempo é o limite do job (máximo 6 h no GitHub).
+    teto(tetoUsd, pb.tetoUsd, 50), teto(tetoMin, pb.tetoMin, nuvem ? 360 : 240), cmd, nuvem ? 'nuvem' : 'local', nuvem ? projeto.github : null, agora, agora,
   );
   const ins = db.prepare('INSERT INTO mission_steps (id, mission_id, ordem, papel, titulo, pede, perfil, diferente_de) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-  pb.passos.forEach((p, i) => ins.run(newId('stp'), id, i, p.papel, p.titulo, p.pede, p.perfil, JSON.stringify(p.diferenteDe || [])));
+  (nuvem ? [PASSO_NUVEM as Passo] : pb.passos).forEach((p, i) => ins.run(newId('stp'), id, i, p.papel, p.titulo, p.pede, p.perfil, JSON.stringify(p.diferenteDe || [])));
   return missao(id);
 }
 
@@ -468,8 +488,18 @@ export function aprovarMissao(id: string) {
   const m = linhaMissao(id);
   if (!m) throw new Error('missão não encontrada');
   if (m.status !== 'proposta') throw new Error(`a missão está ${m.status}, não dá pra aprovar`);
+  if (m.onde === 'nuvem') return paraANuvem(id);
   mudar(id, { status: 'fila' });
   processarFila();
+  return missao(id);
+}
+
+/** Dispara no GitHub Actions; erro de disparo vira "falhou" com o motivo. */
+function paraANuvem(id: string) {
+  mudar(id, { status: 'nuvem', erro: null, finished_at: null });
+  import('./nuvem.js')
+    .then((n) => n.dispararMissao(id))
+    .catch((err) => mudar(id, { status: 'falhou', erro: String(err?.message || err), finished_at: nowIso() }));
   return missao(id);
 }
 
@@ -480,6 +510,7 @@ export function cancelarMissao(id: string) {
   if (!m) throw new Error('missão não encontrada');
   if (['pronta', 'cancelada'].includes(m.status)) return missao(id);
   controles.get(id)?.abort();
+  if (m.onde === 'nuvem') import('./nuvem.js').then((n) => n.cancelarNaNuvem(m)).catch(() => null);
   mudar(id, { status: 'cancelada', finished_at: nowIso() });
   db.prepare("UPDATE mission_steps SET status = 'pulado' WHERE mission_id = ? AND status IN ('pendente', 'rodando')").run(id);
   return missao(id);
@@ -491,6 +522,8 @@ export function retomarMissao(id: string) {
   if (!m) throw new Error('missão não encontrada');
   if (!['interrompida', 'falhou'].includes(m.status)) throw new Error(`a missão está ${m.status}, não dá pra retomar`);
   db.prepare("UPDATE mission_steps SET status = 'pendente', aviso = NULL WHERE mission_id = ? AND status IN ('rodando', 'erro')").run(id);
+  // Na nuvem, roda de novo continuando da branch que já foi enviada.
+  if (m.onde === 'nuvem') return paraANuvem(id);
   mudar(id, { status: 'fila', erro: null, finished_at: null });
   processarFila();
   return missao(id);
@@ -523,7 +556,8 @@ export function montarPrompt(m: any, pb: Playbook, passo: Passo, anteriores: any
   if (m.pronto) partes.push(`PRONTO QUANDO: ${m.pronto}`);
   if (extra) partes.push(extra);
   for (const a of anteriores) partes.push(`--- PASSO ${a.ordem + 1}: ${a.titulo} (${a.label || a.model_id || '?'})\n${cortar(String(a.saida || ''))}`);
-  partes.push(`--- TUA TAREFA (${passo.titulo}):\n${passo.pede}`);
+  // Crítico dá nota pra cada passo: vira dado no placar das IAs.
+  partes.push(`--- TUA TAREFA (${passo.titulo}):\n${passo.pede}${passo.papel === 'criticar' ? `\n\n${PEDIDO_DE_NOTAS}` : ''}`);
   const system = `Você faz parte de uma missão coordenada pelo Teko, com IAs de empresas diferentes conferindo umas às outras. Teu papel neste passo: ${passo.papel}. ${CONCRETO}`;
   return { system, prompt: partes.join('\n\n') };
 }
@@ -629,6 +663,19 @@ const marcarPasso = (linha: any, campos: Record<string, any>) => {
   db.prepare(`UPDATE mission_steps SET ${chaves.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...chaves.map((k) => campos[k]), linha.id);
 };
 
+/**
+ * Notas que o crítico deu viram placar de quem gerou. Só vale crítico de outra empresa:
+ * ninguém dá nota pra si mesmo.
+ */
+function notasDoCritico(m: any, r: ResultadoTexto, anteriores: any[]) {
+  if (r.mesmaEmpresa) return;
+  for (const [numero, nota] of Object.entries(lerNotas(r.texto))) {
+    const alvo = anteriores.find((a) => a.ordem === Number(numero) - 1);
+    if (!alvo?.model_id || !['gerar', 'sintetizar'].includes(alvo.papel) || alvo.provider_id === r.providerId) continue;
+    registrar({ papel: 'autor', modelId: alvo.model_id, tipo: m.tipo, nota, missionId: m.id, projectId: m.project_id });
+  }
+}
+
 async function rodarMissao(id: string) {
   const m0 = linhaMissao(id);
   const pb = playbook(m0.tipo);
@@ -678,9 +725,10 @@ async function rodarMissao(id: string) {
         .filter(Boolean))] as string[];
       const extra = passo.papel === 'dividir' ? arquivosDoProjeto(projeto?.path) : '';
       const { system, prompt } = montarPrompt(m, pb, passo, anteriores, extra);
-      const r = await executores.texto({ perfil: passo.perfil, system, prompt, evitar, signal: controle.signal, projectId: m.project_id });
+      const r = await executores.texto({ perfil: passo.perfil, system, prompt, evitar, signal: controle.signal, projectId: m.project_id, tipo: m.tipo, papel: passo.papel });
       if (cancelada()) return null;
       if (passo.papel === 'dividir') criarAgentes(m, linha, dividirTarefas(r.texto));
+      if (passo.papel === 'criticar') notasDoCritico(m, r, anteriores);
       const aviso = r.mesmaEmpresa ? 'sem modelo de outra empresa disponível: respondido pela mesma empresa' : null;
       marcarPasso(linha, { status: 'ok', model_id: r.modelId, provider_id: r.providerId, label: r.label, custo: r.custo, ms: Date.now() - t0, saida: r.texto, aviso, finished_at: nowIso() });
       somarCusto(id, r.custo);
@@ -746,7 +794,7 @@ async function rodarMissao(id: string) {
 export function resumoMissao(m: any) {
   const custo = `US$ ${Number(m.custo || 0).toFixed(2)}`;
   const estados = {
-    proposta: 'esperando tua aprovação', fila: 'na fila', rodando: 'rodando', pronta: 'pronta',
+    proposta: 'esperando tua aprovação', fila: 'na fila', rodando: 'rodando', nuvem: 'rodando no GitHub Actions', pronta: 'pronta',
     falhou: `parou: ${m.erro || 'erro'}`, cancelada: 'cancelada', interrompida: 'interrompida (dá pra retomar)',
   };
   return `${playbook(m.tipo)?.nome || m.tipo} "${m.titulo}": ${estados[m.status] || m.status} · ${custo}`;

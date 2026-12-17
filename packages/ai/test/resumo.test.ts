@@ -64,3 +64,18 @@ test('vários repos: conta por repo em vez de ler todos os títulos', () => {
   const f: Fontes = { ...vazio, prs: [pr('a', 'teko'), pr('b', 'cofu'), pr('c', 'cofu'), pr('d', 'site')] };
   assert.match(texto(f, { agora: as(9), nome: '' }), /4 PRs teus esperando merge: 2 no cofu, 1 no teko e 1 no site\./);
 });
+
+test('missões no resumo: o que entregou, o que espera aprovação e o que parou', () => {
+  const missao = (titulo: string, estado: any) => ({ tipo: 'missao' as const, titulo, onde: 'teko', estado });
+  const f: Fontes = {
+    ...vazio,
+    bugs: [{ tipo: 'bug', titulo: 'grave', onde: 'cofu', severidade: 'alta' }],
+    missoes: [missao('login novo', 'pronta'), missao('ideias de nome', 'proposta'), missao('pitch', 'parou')],
+  };
+  assert.deepEqual(prioridades(f).map((i) => i.titulo), ['login novo', 'grave', 'ideias de nome', 'pitch']);
+  const t = texto(f, { agora: as(9), nome: '' });
+  assert.match(t, /1 missão entregou: login novo\./);
+  assert.match(t, /1 missão esperando tua aprovação: ideias de nome\./);
+  assert.match(t, /1 missão parou: pitch\./);
+  assert.match(t, /Eu começaria pela missão login novo, que terminou e espera tua revisão\./);
+});

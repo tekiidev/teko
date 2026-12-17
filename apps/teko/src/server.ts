@@ -27,6 +27,8 @@ import { AJUDA } from '@teko/ai/help';
 import { criarChamada } from '@teko/ai/providers/realtime';
 import { apelido, gerar as gerarResumo, periodo, resumoAutomatico } from '@teko/ai/resumo';
 import * as github from '@teko/ai/github';
+import { placar } from '@teko/ai/placar';
+import * as nuvem from '@teko/ai/nuvem';
 import { PLAYBOOKS, aprovarMissao, cancelarMissao, comandoDeTeste, criarMissao, iniciarMissoes, listarMissoes, missao, retomarMissao } from '@teko/ai/missoes';
 import { verificar, configurarLocutor, modoLocutor } from '@teko/ai/locutor';
 import { detectWake, speak, transcribe, voiceSettings, voiceStatus } from '@teko/ai/voice';
@@ -759,12 +761,28 @@ async function dispatch(req, res) {
     }
   }
 
+  // Placar das IAs: quem fez, quem revisou, aprovação, notas, testes e custo.
+  if (resource === 'placar' && !id && method === 'GET') {
+    const dias = Math.min(Math.max(Number(url.searchParams.get('dias')) || 90, 1), 365);
+    return json(res, 200, placar({ dias }));
+  }
+
   // Missões: criar deixa em "proposta"; só aprovar põe na fila.
   if (resource === 'missoes') {
     try {
       if (id === 'tipos' && method === 'GET') {
         return json(res, 200, PLAYBOOKS.map(({ tipo, nome, descricao, tetoUsd, tetoMin, precisaProjeto, passos }) =>
           ({ tipo, nome, descricao, tetoUsd, tetoMin, precisaProjeto: Boolean(precisaProjeto), passos: passos.map((p) => p.titulo) })));
+      }
+      // GitHub Actions: o repositório do projeto está pronto? Instalar abre PR; segredo só com clique.
+      if (id === 'nuvem') {
+        const p = db.prepare('SELECT github FROM projects WHERE id = ?').get(url.searchParams.get('projectId') || '');
+        if (method === 'GET') return json(res, 200, p?.github ? await nuvem.estadoNuvem(p.github) : { repo: null, pronto: false, falta: ['ligar o projeto a um repositório do GitHub'] });
+        const body = method === 'POST' ? await readJson(req) : {};
+        const repo = db.prepare('SELECT github FROM projects WHERE id = ?').get(body.projectId || '')?.github;
+        if (!repo) throw new Error('o projeto não tem repositório do GitHub');
+        if (method === 'POST' && sub === 'instalar') return json(res, 200, await nuvem.instalarNuvem(repo));
+        if (method === 'POST' && sub === 'segredo') return json(res, 200, await nuvem.configurarSegredo(repo, String(body.nome || '')));
       }
       // Comando que o juiz do time rodaria nesse projeto (o painel mostra e deixa editar).
       if (id === 'comando' && method === 'GET') {
@@ -779,7 +797,7 @@ async function dispatch(req, res) {
         const body = await readJson(req);
         return json(res, 201, criarMissao({
           tipo: body.tipo, objetivo: body.objetivo, pronto: body.pronto, titulo: body.titulo,
-          projectId: body.projectId || null, tetoUsd: body.tetoUsd, tetoMin: body.tetoMin,
+          projectId: body.projectId || null, tetoUsd: body.tetoUsd, tetoMin: body.tetoMin, nuvem: body.nuvem === true,
           ...('comando' in body ? { comando: body.comando } : {}),
         }));
       }
@@ -1337,6 +1355,9 @@ try {
 server.listen(PORT, HOST, () => {
   // Missão que estava rodando quando o Teko fechou volta como interrompida (você decide se retoma).
   try { iniciarMissoes(); } catch (err) { console.error('[missões]', err.message); }
+  // Missões no GitHub Actions: busca o que terminou enquanto o Teko estava fechado, e confere a cada minuto.
+  nuvem.acompanharNuvem().catch(() => {});
+  setInterval(() => nuvem.acompanharNuvem().catch(() => {}), 60_000).unref();
   // Liga os projetos com pasta ao repositório do GitHub (pelo git remote) e aquece a foto de cada um.
   github.ligarProjetos()
     .then(() => {

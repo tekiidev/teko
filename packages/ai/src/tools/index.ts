@@ -204,6 +204,7 @@ export const TOOLS = [
         objetivo: str('o que a missão tem que entregar, com todo o contexto que o usuário deu'),
         pronto: str('como saber que ficou pronto (opcional)'),
         teto_usd: { type: 'number', description: 'teto de custo em dólares (opcional; padrão do tipo)' },
+        nuvem: { type: 'boolean', description: 'só codigo: roda no GitHub Actions, com o computador desligado' },
       },
       required: ['tipo', 'objetivo'],
     },
@@ -212,8 +213,15 @@ export const TOOLS = [
     system: true,
     run: async (args, ctx) => {
       const { aprovarMissao, criarMissao } = await import('../missoes.js');
-      const m = criarMissao({ tipo: args.tipo, objetivo: args.objetivo, pronto: args.pronto, tetoUsd: args.teto_usd, projectId: ctx?.projectId || null });
+      const nuvem = args.nuvem === true;
+      const m = criarMissao({ tipo: args.tipo, objetivo: args.objetivo, pronto: args.pronto, tetoUsd: args.teto_usd, projectId: ctx?.projectId || null, nuvem });
+      if (nuvem) {
+        const { estadoNuvem } = await import('../nuvem.js');
+        const e = await estadoNuvem(m.repo);
+        if (!e.pronto) return { ok: false, output: `Missão ${m.id} criada, mas o repositório ${m.repo} ainda não está pronto pro GitHub Actions: falta ${e.falta.join('; ')}. Dá pra resolver no painel (Missões) e aprovar lá.` };
+      }
       aprovarMissao(m.id);
+      if (nuvem) return { ok: true, output: `Missão ${m.id} disparada no GitHub Actions (${m.repo}), teto US$ ${m.teto_usd} e ${m.teto_min} min. Sai um PR em rascunho na branch teko/missao-*; nada é mergeado. Pode desligar o computador: quando eu voltar, conto no resumo do dia.` };
       return { ok: true, output: `Missão ${m.id} na fila: ${m.nomeTipo}, ${m.passos.length} passos, teto US$ ${m.teto_usd} e ${m.teto_min} min${m.comando ? `; o juiz vai rodar: ${m.comando}` : ''}. Acompanhe no painel (Missões); o relatório sai lá.` };
     },
     preview: (args) => `missão ${args.tipo}: ${String(args.objetivo || '').slice(0, 500)}${args.teto_usd ? `\nteto US$ ${args.teto_usd}` : ''}${args.tipo === 'time' ? '\no juiz roda os testes do projeto num worktree separado' : ''}`,

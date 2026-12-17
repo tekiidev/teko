@@ -60,10 +60,14 @@ export function parseReview(texto: string) {
   }
 }
 
-/** Escolhe o revisor: o primeiro da lista que estiver pronto (chave e sem cooldown). */
+/**
+ * Escolhe o revisor: o primeiro da lista que estiver pronto (chave e sem cooldown).
+ * A lista sai do placar quando já tem revisões suficientes de cada um (#179).
+ */
 export async function pickReviewer() {
   const { planRoute } = await import('../router.js');
-  const preferidos = process.env.TEKO_REVIEWER ? [process.env.TEKO_REVIEWER] : REVISORES;
+  const { ordenarRevisores } = await import('../placar.js');
+  const preferidos = process.env.TEKO_REVIEWER ? [process.env.TEKO_REVIEWER] : ordenarRevisores(REVISORES);
   for (const id of preferidos) {
     const [c] = planRoute({ profileId: 'review', modelId: id });
     if (c?.modelId === id && c.status === 'ready') return id;
@@ -71,7 +75,12 @@ export async function pickReviewer() {
   return null;
 }
 
-export async function reviewDiff({ task, diff, sessionId = null, projectId = null }) {
+/**
+ * Revisa o diff. `autor` e `tipo` vão pro placar: quem fez, em que tipo de tarefa.
+ */
+export async function reviewDiff({ task, diff, sessionId = null, projectId = null, autor = 'anthropic/claude-code', tipo = 'agente', missionId = null }: {
+  task: string; diff: string; sessionId?: string | null; projectId?: string | null; autor?: string; tipo?: string; missionId?: string | null;
+}) {
   const modelId = await pickReviewer();
   const preferCli = !process.env.TEKO_REVIEWER && contasCli('review').length > 0;
   if (!modelId && !preferCli) return { skipped: 'nenhum revisor de outra empresa disponível (coloque uma chave OpenAI ou Google)' };
@@ -90,5 +99,11 @@ export async function reviewDiff({ task, diff, sessionId = null, projectId = nul
     cost: done.cost || 0, kind: 'review',
   });
   const parsed = parseReview(done.text);
+  try {
+    const { registrarRevisao } = await import('../placar.js');
+    registrarRevisao({ autor, revisor: done.modelId, tipo, review: parsed, custo: done.cost || 0, diff, missionId, projectId });
+  } catch {
+    /* placar é extra: nunca derruba a revisão */
+  }
   return { label: done.label, modelId: done.modelId, cost: done.cost || 0, review: parsed, raw: parsed ? null : String(done.text).slice(0, 1500) };
 }
