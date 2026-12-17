@@ -27,6 +27,7 @@ import { AJUDA } from '@teko/ai/help';
 import { criarChamada } from '@teko/ai/providers/realtime';
 import { apelido, gerar as gerarResumo, periodo, resumoAutomatico } from '@teko/ai/resumo';
 import * as github from '@teko/ai/github';
+import { placar } from '@teko/ai/placar';
 import { PLAYBOOKS, aprovarMissao, cancelarMissao, comandoDeTeste, criarMissao, iniciarMissoes, listarMissoes, missao, retomarMissao } from '@teko/ai/missoes';
 import { verificar, configurarLocutor, modoLocutor } from '@teko/ai/locutor';
 import { detectWake, speak, transcribe, voiceSettings, voiceStatus } from '@teko/ai/voice';
@@ -757,6 +758,12 @@ async function dispatch(req, res) {
     } catch (err) {
       return json(res, 200, { repo, foto: github.fotoEmCache(repo), erro: String(err?.message || err) });
     }
+  }
+
+  // Placar das IAs: quem fez, quem revisou, aprovação, notas, testes e custo.
+  if (resource === 'placar' && !id && method === 'GET') {
+    const dias = Math.min(Math.max(Number(url.searchParams.get('dias')) || 90, 1), 365);
+    return json(res, 200, placar({ dias }));
   }
 
   // Missões: criar deixa em "proposta"; só aprovar põe na fila.
