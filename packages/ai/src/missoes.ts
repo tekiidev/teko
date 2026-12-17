@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { db, ensureColumns, newId, nowIso, safeJson } from './db.js';
 import { DATA_DIR } from './config.js';
+import { PEDIDO_DE_NOTAS, escolherAutor, lerNotas, registrar, registrarTestes } from './placar.js';
 
 /**
  * Missões: o Teko como orquestrador. Um pedido vira uma missão com objetivo, tipo,
@@ -191,18 +192,27 @@ export interface ResultadoTexto { texto: string; modelId: string; providerId: st
 export interface ResultadoCodigo { ok: boolean; saida: string; custo: number; branch: string; pasta: string }
 
 export interface Executores {
-  texto(a: { perfil: string; system: string; prompt: string; evitar: string[]; signal: AbortSignal; projectId: string | null }): Promise<ResultadoTexto>;
+  texto(a: { perfil: string; system: string; prompt: string; evitar: string[]; signal: AbortSignal; projectId: string | null; tipo?: string; papel?: Papel }): Promise<ResultadoTexto>;
   codigo(a: { missao: any; tarefa: string; root: string; signal: AbortSignal; destino?: { branch: string; pasta: string }; rotulo?: string }): Promise<ResultadoCodigo>;
   juiz(a: { missao: any; agentes: any[]; root: string; signal: AbortSignal }): Promise<ResultadoCodigo>;
 }
 
-async function textoPadrao({ perfil, system, prompt, evitar, signal, projectId }): Promise<ResultadoTexto> {
+/** Quem gera: o placar pode trocar o primeiro da fila pelo que tira nota melhor nesse tipo de missão. */
+async function autorPeloPlacar(perfil: string, tipo: string | undefined, evitar: string[]) {
+  if (!tipo) return null;
+  const { planRoute } = await import('./router.js');
+  const prontos = planRoute({ profileId: perfil }).filter((c) => c.status === 'ready' && !evitar.includes(c.providerId)).map((c) => c.modelId);
+  return escolherAutor(prontos, tipo);
+}
+
+async function textoPadrao({ perfil, system, prompt, evitar, signal, projectId, tipo, papel }): Promise<ResultadoTexto> {
   const { runChat } = await import('./router.js');
   const { recordUsage } = await import('./usage.js');
+  const modelId = papel === 'gerar' || papel === 'sintetizar' ? await autorPeloPlacar(perfil, tipo, evitar) : null;
   const tentar = async (evitarProvedores: string[]) => {
     let done = null;
     let erro = '';
-    for await (const ev of runChat({ profileId: perfil, system, messages: [{ role: 'user', content: prompt }], signal, noCache: true, maxTokens: 8000, evitarProvedores })) {
+    for await (const ev of runChat({ profileId: perfil, modelId, system, messages: [{ role: 'user', content: prompt }], signal, noCache: true, maxTokens: 8000, evitarProvedores })) {
       if (ev.type === 'done') done = ev;
       else if (ev.type === 'error') erro = ev.message;
     }
@@ -269,7 +279,7 @@ async function codigoPadrao({ missao, tarefa, root, signal, destino, rotulo = ''
   const { branch, pasta } = await prepararWorktree(missao, root, destino);
   if (!destino) db.prepare('UPDATE missions SET branch = ?, pasta = ?, updated_at = ? WHERE id = ?').run(branch, pasta, nowIso(), missao.id);
   const { delegateAgent } = await import('./tools/agent.js');
-  const r: any = await delegateAgent({ task: tarefa }, { root: pasta, projectId: missao.project_id, sessionId: null, signal });
+  const r: any = await delegateAgent({ task: tarefa }, { root: pasta, projectId: missao.project_id, sessionId: null, signal, tipo: missao.tipo, missionId: missao.id });
   // Guarda o trabalho na branch (só local: nada de push nem merge).
   const commit = await commitar(pasta, `missão: ${missao.titulo}${rotulo ? ` (${rotulo})` : ''}`, branch);
   return { ok: Boolean(r.ok), saida: `${r.output}\n\n${commit}`, custo: Number(r.custo || 0), branch, pasta };
@@ -346,6 +356,8 @@ async function juizPadrao({ missao, agentes, root, signal }): Promise<ResultadoC
 
   // 2. Testes; se falhar, o Claude Code corrige uma vez com a saída na mão.
   let teste = missao.comando ? await rodarComando(missao.comando, pasta, signal) : null;
+  // Placar: a primeira rodada é a que conta (depois da correção, o mérito é dividido).
+  if (teste && !signal.aborted) registrarTestes({ autor: 'anthropic/claude-code', tipo: missao.tipo, ok: teste.ok, missionId: missao.id, projectId: missao.project_id });
   if (teste && !teste.ok && !signal.aborted) {
     linhas.push(`TESTES: falharam (${Math.round(teste.ms / 1000)} s). Pedindo uma correção.`);
     const { delegateAgent } = await import('./tools/agent.js');
@@ -366,7 +378,7 @@ async function juizPadrao({ missao, agentes, root, signal }): Promise<ResultadoC
   if (process.env.TEKO_AGENT_REVIEW === '0') linhas.push('REVISÃO: desligada (TEKO_AGENT_REVIEW=0)');
   else try {
     const { reviewDiff } = await import('./agents/review.js');
-    const rev: any = await reviewDiff({ task: missao.objetivo, diff: diff.length > 60_000 ? `${diff.slice(0, 60_000)}\n[diff truncado]` : diff, projectId: missao.project_id });
+    const rev: any = await reviewDiff({ task: missao.objetivo, diff: diff.length > 60_000 ? `${diff.slice(0, 60_000)}\n[diff truncado]` : diff, projectId: missao.project_id, tipo: missao.tipo, missionId: missao.id });
     custo += Number(rev.cost || 0);
     if (rev.skipped) linhas.push(`REVISÃO: pulada (${rev.skipped})`);
     else if (!rev.review) linhas.push(`REVISÃO (${rev.label}): resposta fora do formato`);
@@ -523,7 +535,8 @@ export function montarPrompt(m: any, pb: Playbook, passo: Passo, anteriores: any
   if (m.pronto) partes.push(`PRONTO QUANDO: ${m.pronto}`);
   if (extra) partes.push(extra);
   for (const a of anteriores) partes.push(`--- PASSO ${a.ordem + 1}: ${a.titulo} (${a.label || a.model_id || '?'})\n${cortar(String(a.saida || ''))}`);
-  partes.push(`--- TUA TAREFA (${passo.titulo}):\n${passo.pede}`);
+  // Crítico dá nota pra cada passo: vira dado no placar das IAs.
+  partes.push(`--- TUA TAREFA (${passo.titulo}):\n${passo.pede}${passo.papel === 'criticar' ? `\n\n${PEDIDO_DE_NOTAS}` : ''}`);
   const system = `Você faz parte de uma missão coordenada pelo Teko, com IAs de empresas diferentes conferindo umas às outras. Teu papel neste passo: ${passo.papel}. ${CONCRETO}`;
   return { system, prompt: partes.join('\n\n') };
 }
@@ -629,6 +642,19 @@ const marcarPasso = (linha: any, campos: Record<string, any>) => {
   db.prepare(`UPDATE mission_steps SET ${chaves.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...chaves.map((k) => campos[k]), linha.id);
 };
 
+/**
+ * Notas que o crítico deu viram placar de quem gerou. Só vale crítico de outra empresa:
+ * ninguém dá nota pra si mesmo.
+ */
+function notasDoCritico(m: any, r: ResultadoTexto, anteriores: any[]) {
+  if (r.mesmaEmpresa) return;
+  for (const [numero, nota] of Object.entries(lerNotas(r.texto))) {
+    const alvo = anteriores.find((a) => a.ordem === Number(numero) - 1);
+    if (!alvo?.model_id || !['gerar', 'sintetizar'].includes(alvo.papel) || alvo.provider_id === r.providerId) continue;
+    registrar({ papel: 'autor', modelId: alvo.model_id, tipo: m.tipo, nota, missionId: m.id, projectId: m.project_id });
+  }
+}
+
 async function rodarMissao(id: string) {
   const m0 = linhaMissao(id);
   const pb = playbook(m0.tipo);
@@ -678,9 +704,10 @@ async function rodarMissao(id: string) {
         .filter(Boolean))] as string[];
       const extra = passo.papel === 'dividir' ? arquivosDoProjeto(projeto?.path) : '';
       const { system, prompt } = montarPrompt(m, pb, passo, anteriores, extra);
-      const r = await executores.texto({ perfil: passo.perfil, system, prompt, evitar, signal: controle.signal, projectId: m.project_id });
+      const r = await executores.texto({ perfil: passo.perfil, system, prompt, evitar, signal: controle.signal, projectId: m.project_id, tipo: m.tipo, papel: passo.papel });
       if (cancelada()) return null;
       if (passo.papel === 'dividir') criarAgentes(m, linha, dividirTarefas(r.texto));
+      if (passo.papel === 'criticar') notasDoCritico(m, r, anteriores);
       const aviso = r.mesmaEmpresa ? 'sem modelo de outra empresa disponível: respondido pela mesma empresa' : null;
       marcarPasso(linha, { status: 'ok', model_id: r.modelId, provider_id: r.providerId, label: r.label, custo: r.custo, ms: Date.now() - t0, saida: r.texto, aviso, finished_at: nowIso() });
       somarCusto(id, r.custo);

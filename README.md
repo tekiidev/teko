@@ -394,7 +394,22 @@ Pra tarefa maior que uma resposta, o Teko monta uma **missão**: objetivo, tipo,
 - **Sem outra empresa com chave:** o passo roda mesmo assim e avisa que a crítica veio da mesma empresa.
 - No painel, a aba **Missões** mostra a fila, cada passo com modelo, custo, tempo e saída, e o relatório final.
 - **Código em time:** o planejador divide em tarefas sem arquivo em comum (as que dividem arquivo viram uma só; máximo `TEKO_TIME_MAX`, padrão 3). Cada agente trabalha ao mesmo tempo no próprio worktree e branch (`teko/missao-<id>-a<n>`). O **juiz** junta tudo na branch da missão, roda o comando de teste (detectado pelo projeto, mostrado e editável antes de aprovar), pede **uma** correção se falhar e manda o resultado pra revisão de outra empresa. Só aprova com testes passando e sem problema grave; conflito entre agentes para a missão e deixa as branches pra você olhar.
-- Uma missão por vez. Rodar com o computador desligado e placar das IAs estão nas issues #178 e #179.
+- Uma missão por vez. Rodar com o computador desligado está na issue #178.
+
+### Placar das IAs
+
+Cada revisão vira dado, guardado na tabela `placar` do banco local:
+
+- **Revisão de código** (`delegate_agent`, missão de código e juiz do time): quem fez, quem revisou, aprovado ou não, quantos problemas de cada gravidade, tipo de tarefa e a área do código com mais problema (`packages/ai`, `src`...).
+- **Crítica nas missões de texto:** o crítico, sempre de outra empresa, termina com `NOTAS: passo 1 = 7; passo 2 = 5`. A nota vai pro modelo que gerou aquele passo. Crítico da mesma empresa não dá nota.
+- **Testes do juiz:** a primeira rodada conta como acerto ou erro de quem escreveu o código.
+
+O roteamento usa o placar com amostra mínima, senão vale a fila fixa dos perfis:
+
+- **Quem revisa:** com 5 revisões ou mais de um revisor, ele troca de lugar na fila com os outros que também têm dado. Vem primeiro quem responde no formato e acha mais problema médio ou grave; o custo desempata.
+- **Quem gera texto nas missões:** troca o primeiro da fila por outro modelo pronto que tenha pelo menos 3 notas no mesmo tipo de missão e média meio ponto maior.
+
+O painel mostra o placar no fim da aba **Missões**. O resumo do dia conta as missões que entregaram ou pararam nas últimas 24 h e as que esperam tua aprovação.
 
 ## GitHub no contexto dos projetos
 
@@ -453,6 +468,7 @@ Pela API: `GET /api/skills`, `GET /api/skills/importable`, `POST /api/skills/imp
 | GET/POST | `/api/missoes` | listar e criar missão (nasce em "proposta") |
 | GET | `/api/missoes/:id` | missão com passos e relatório |
 | POST | `/api/missoes/:id/aprovar\|cancelar\|retomar` | controlar a missão |
+| GET | `/api/placar?dias=90` | placar das IAs: autores por modelo e tipo, revisores por modelo |
 | POST | `/api/approvals/:id` | aprovar/negar (`{ approved }`) |
 | GET/POST/PATCH/DELETE | `/api/sessions…` | conversas |
 | POST | `/api/sessions/:id/summarize` | resumo da sessão |

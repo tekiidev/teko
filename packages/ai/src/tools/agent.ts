@@ -136,7 +136,7 @@ export async function delegateAgent(args: any = {}, ctx) {
   const revisar = process.env.TEKO_AGENT_REVIEW !== '0' && impl.ok && !ctx.signal?.aborted;
   if (revisar) {
     const { collectDiff, reviewDiff } = await import('../agents/review.js');
-    const rev: any = await reviewDiff({ task, diff: await collectDiff(ctx.root), projectId: ctx.projectId || null });
+    const rev: any = await reviewDiff({ task, diff: await collectDiff(ctx.root), projectId: ctx.projectId || null, tipo: ctx.tipo || 'agente', missionId: ctx.missionId || null });
     if (rev.skipped) {
       linhas.push(`REVISÃO: pulada (${rev.skipped})`);
     } else if (!rev.review) {

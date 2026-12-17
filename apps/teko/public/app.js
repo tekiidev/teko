@@ -363,6 +363,11 @@ async function mountMissoes() {
       </div>
 
       <div id="missoes-lista"></div>
+
+      <details class="card" id="placar" style="margin-top:14px">
+        <summary class="card-head" style="cursor:pointer"><h2>Placar das IAs</h2><span class="muted small">últimos 90 dias</span></summary>
+        <div class="card-body" id="placar-corpo"><p class="muted small">Carregando…</p></div>
+      </details>
     </div>`;
 
   const tipoAtual = () => tipos.find((t) => t.tipo === $('#m-tipo').value);
@@ -451,9 +456,37 @@ async function mountMissoes() {
     }
   };
 
+  $('#placar').addEventListener('toggle', (e) => { if (e.target.open) desenharPlacar(); });
+
   desenhar();
   const timer = setInterval(desenhar, 3000);
   activeViewCleanup = () => clearInterval(timer);
+}
+
+const pctOu = (v) => (v == null ? '—' : `${v}%`);
+
+async function desenharPlacar() {
+  const alvo = $('#placar-corpo');
+  try {
+    const p = await api('/api/placar');
+    if (!p.autores.length && !p.revisores.length) {
+      alvo.innerHTML = '<p class="muted small" style="margin:0">Ainda sem dado. Cada revisão de código, nota de crítica e rodada de testes das missões entra aqui.</p>';
+      return;
+    }
+    alvo.innerHTML = `
+      <p class="muted small" style="margin:0 0 10px">Com 5 revisões ou mais de cada revisor, o Teko passa a escolher primeiro o que responde no formato e acha mais problema médio ou grave. Nas missões de texto, troca quem gera quando outro modelo tem nota média meio ponto maior em pelo menos 3 críticas.</p>
+      <h3 class="small" style="margin:0 0 6px">Quem fez</h3>
+      <table class="small"><thead><tr><th>Modelo</th><th>Tipo</th><th>Revisões</th><th>Aprovado</th><th>Graves</th><th>Nota</th><th>Testes ok</th><th>Mais erro em</th></tr></thead><tbody>
+        ${p.autores.map((a) => `<tr><td class="mono">${esc(a.modelId)}</td><td>${esc(a.tipo)}</td><td>${a.revisoes}</td><td>${pctOu(a.aprovacao)}</td><td>${a.graves}</td>
+          <td>${a.nota == null ? '—' : `${a.nota} (${a.notas})`}</td><td>${a.testes ? `${pctOu(a.testesOk)} de ${a.testes}` : '—'}</td><td>${esc(a.areas.join(', ') || '—')}</td></tr>`).join('')}
+      </tbody></table>
+      <h3 class="small" style="margin:14px 0 6px">Quem revisou</h3>
+      <table class="small"><thead><tr><th>Modelo</th><th>Revisões</th><th>No formato</th><th>Achados por revisão</th><th>Custo médio</th></tr></thead><tbody>
+        ${p.revisores.map((r) => `<tr><td class="mono">${esc(r.modelId)}</td><td>${r.revisoes}</td><td>${pctOu(r.validas)}</td><td>${r.achados ?? '—'}</td><td>US$ ${Number(r.custoMedio || 0).toFixed(4)}</td></tr>`).join('')}
+      </tbody></table>`;
+  } catch (err) {
+    alvo.innerHTML = `<p class="muted small" style="margin:0">Não consegui ler o placar: ${esc(err.message)}</p>`;
+  }
 }
 
 function cartaoMissao(m, d) {
