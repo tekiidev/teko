@@ -394,7 +394,24 @@ Pra tarefa maior que uma resposta, o Teko monta uma **missão**: objetivo, tipo,
 - **Sem outra empresa com chave:** o passo roda mesmo assim e avisa que a crítica veio da mesma empresa.
 - No painel, a aba **Missões** mostra a fila, cada passo com modelo, custo, tempo e saída, e o relatório final.
 - **Código em time:** o planejador divide em tarefas sem arquivo em comum (as que dividem arquivo viram uma só; máximo `TEKO_TIME_MAX`, padrão 3). Cada agente trabalha ao mesmo tempo no próprio worktree e branch (`teko/missao-<id>-a<n>`). O **juiz** junta tudo na branch da missão, roda o comando de teste (detectado pelo projeto, mostrado e editável antes de aprovar), pede **uma** correção se falhar e manda o resultado pra revisão de outra empresa. Só aprova com testes passando e sem problema grave; conflito entre agentes para a missão e deixa as branches pra você olhar.
-- Uma missão por vez. Rodar com o computador desligado está na issue #178.
+- Uma missão local por vez.
+
+### Missões no GitHub Actions (com o computador desligado)
+
+A missão de **Código** pode rodar no GitHub Actions do repositório do projeto em vez do Mac. Na criação, marque "Rodar no GitHub Actions" (ou peça por voz/chat: `start_mission` com `nuvem: true`).
+
+1. **Preparar o repositório** (uma vez, pelo painel; cada botão pergunta antes):
+   - **Instalar:** o Teko abre um PR com `.github/workflows/teko-missao.yml` e `.github/teko/missao.mjs`. Ele só passa a valer depois que você faz o merge. Precisa do escopo `workflow` no gh (`gh auth refresh -s workflow`).
+   - **Secrets:** `ANTHROPIC_API_KEY` ou `CLAUDE_CODE_OAUTH_TOKEN` (obrigatório), e `OPENAI_API_KEY` (opcional, pra revisão de outra empresa). O painel pode copiar a chave que o Teko já tem pro secret do repositório. A chave fica só nos secrets do GitHub.
+2. **Aprovar** dispara o workflow. Lá:
+   - o Claude Code trabalha na branch `teko/missao-<id>` só lendo e editando arquivos (sem shell), com `--max-budget-usd` no teto da missão;
+   - o script roda o comando de teste **sem nenhum segredo no ambiente** e descarta o que o teste gerou;
+   - a OpenAI revisa o diff; se o teste falhar ou a revisão apontar problema médio ou grave, o Claude Code corrige **uma vez** com o que sobrou do teto;
+   - nada em `.github/` entra na branch; sai um **PR em rascunho**. Nunca faz merge.
+   - O teto de tempo é o `timeout-minutes` do job (até 360 min); o script para 4 minutos antes pra enviar o que fez.
+3. **Quando o Teko volta** (ao abrir, a cada minuto e antes do resumo do dia), ele lê o resultado do run (artefato `teko-missao`), abre o PR em rascunho se o repositório não deixar o Actions abrir, soma o custo, registra revisão e testes no placar e conta no resumo do dia.
+
+Retomar uma missão que falhou dispara de novo, continuando da branch já enviada. Cancelar cancela o run no GitHub.
 
 ### Placar das IAs
 
@@ -468,6 +485,9 @@ Pela API: `GET /api/skills`, `GET /api/skills/importable`, `POST /api/skills/imp
 | GET/POST | `/api/missoes` | listar e criar missão (nasce em "proposta") |
 | GET | `/api/missoes/:id` | missão com passos e relatório |
 | POST | `/api/missoes/:id/aprovar\|cancelar\|retomar` | controlar a missão |
+| GET | `/api/missoes/nuvem?projectId=` | o repositório está pronto pro GitHub Actions? (workflow, secrets, o que falta) |
+| POST | `/api/missoes/nuvem/instalar` | abre PR com o workflow no repositório do projeto |
+| POST | `/api/missoes/nuvem/segredo` | copia a chave do Teko pro secret do repositório (`ANTHROPIC_API_KEY` ou `OPENAI_API_KEY`) |
 | GET | `/api/placar?dias=90` | placar das IAs: autores por modelo e tipo, revisores por modelo |
 | POST | `/api/approvals/:id` | aprovar/negar (`{ approved }`) |
 | GET/POST/PATCH/DELETE | `/api/sessions…` | conversas |

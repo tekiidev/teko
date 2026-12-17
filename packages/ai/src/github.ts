@@ -49,6 +49,9 @@ export function definirGh(r: Runner | null) {
   listaCache = null;
 }
 
+/** gh com o executor atual (o de verdade ou o dos testes). */
+export const executarGh: Runner = (args, opts) => rodarGh(args, opts);
+
 const ghJson = async (args: string[], opts?) => {
   const out = await rodarGh(args, opts);
   return out.trim() ? JSON.parse(out) : null;

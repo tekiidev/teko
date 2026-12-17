@@ -66,10 +66,12 @@ CREATE INDEX IF NOT EXISTS idx_mission_steps ON mission_steps(mission_id, ordem)
 ensureColumns('mission_steps', { pede: 'TEXT', perfil: 'TEXT', diferente_de: 'TEXT', grupo: 'INTEGER', branch: 'TEXT', pasta: 'TEXT' });
 // Comando que o juiz roda no worktree (aparece antes da aprovação).
 ensureColumns('missions', { comando: 'TEXT' });
+// Missão no GitHub Actions (#178): onde roda, repositório, run e PR.
+ensureColumns('missions', { onde: 'TEXT', repo: 'TEXT', run_id: 'TEXT', run_url: 'TEXT', pr_url: 'TEXT' });
 
 // ---------- playbooks ----------
 
-export type Papel = 'gerar' | 'criticar' | 'sintetizar' | 'codigo' | 'dividir' | 'juiz';
+export type Papel = 'gerar' | 'criticar' | 'sintetizar' | 'codigo' | 'dividir' | 'juiz' | 'nuvem';
 
 export interface Passo {
   papel: Papel;
@@ -406,7 +408,7 @@ export function definirExecutores(e: Partial<Executores> | null) {
 
 // ---------- missões ----------
 
-const STATUS_ATIVOS = ['fila', 'rodando'];
+const STATUS_ATIVOS = ['fila', 'rodando', 'nuvem'];
 
 function linhaMissao(id: string) {
   return db.prepare('SELECT * FROM missions WHERE id = ?').get(id) || null;
@@ -437,31 +439,37 @@ const titular = (objetivo: string) => {
   return t.length > 70 ? `${t.slice(0, 67)}…` : t;
 };
 
+/** Missão de código no GitHub Actions (#178): um passo só, que roda lá. */
+const PASSO_NUVEM = { papel: 'nuvem', titulo: 'No GitHub Actions: Claude Code, testes, revisão e PR', perfil: 'code', pede: 'Rodar a missão no GitHub Actions.' };
+
 /** Cria a missão parada em "proposta": nada roda até alguém aprovar. */
-export function criarMissao({ tipo, objetivo, pronto = '', projectId = null, tetoUsd = null, tetoMin = null, titulo = '', comando = undefined }: {
-  tipo: string; objetivo: string; pronto?: string; projectId?: string | null; tetoUsd?: number | null; tetoMin?: number | null; titulo?: string; comando?: string | null;
+export function criarMissao({ tipo, objetivo, pronto = '', projectId = null, tetoUsd = null, tetoMin = null, titulo = '', comando = undefined, nuvem = false }: {
+  tipo: string; objetivo: string; pronto?: string; projectId?: string | null; tetoUsd?: number | null; tetoMin?: number | null; titulo?: string; comando?: string | null; nuvem?: boolean;
 }) {
   const pb = playbook(tipo);
   if (!pb) throw new Error(`tipo de missão desconhecido: ${tipo} (use ${PLAYBOOKS.map((p) => p.tipo).join(', ')})`);
   const alvo = String(objetivo || '').trim();
   if (!alvo) throw new Error('diga o objetivo da missão');
-  const projeto = projectId ? db.prepare('SELECT path FROM projects WHERE id = ?').get(projectId) : null;
-  if (pb.precisaProjeto && !projeto?.path) throw new Error('missão de código precisa de um projeto com pasta local');
+  const projeto = projectId ? db.prepare('SELECT path, github FROM projects WHERE id = ?').get(projectId) : null;
+  if (nuvem && tipo !== 'codigo') throw new Error('por enquanto só a missão de código roda no GitHub Actions');
+  if (nuvem && !projeto?.github) throw new Error('missão no GitHub Actions precisa de um projeto com repositório do GitHub');
+  if (pb.precisaProjeto && !nuvem && !projeto?.path) throw new Error('missão de código precisa de um projeto com pasta local');
   const teto = (v, padrao, max) => {
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? Math.min(n, max) : padrao;
   };
-  // Só o time roda comando (o juiz). Fica visível na proposta, antes de aprovar.
-  const cmd = tipo === 'time' ? (comando === undefined ? comandoDeTeste(projeto?.path) : String(comando || '').trim() || null) : null;
+  // Só o time (o juiz) e a nuvem rodam comando. Fica visível na proposta, antes de aprovar.
+  const cmd = tipo === 'time' || nuvem ? (comando === undefined ? comandoDeTeste(projeto?.path) : String(comando || '').trim() || null) : null;
   const id = newId('msn');
   const agora = nowIso();
-  db.prepare(`INSERT INTO missions (id, project_id, tipo, titulo, objetivo, pronto, status, teto_usd, teto_min, comando, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'proposta', ?, ?, ?, ?, ?)`).run(
+  db.prepare(`INSERT INTO missions (id, project_id, tipo, titulo, objetivo, pronto, status, teto_usd, teto_min, comando, onde, repo, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'proposta', ?, ?, ?, ?, ?, ?, ?)`).run(
     id, projectId, tipo, String(titulo || '').trim() || titular(alvo), alvo, String(pronto || '').trim(),
-    teto(tetoUsd, pb.tetoUsd, 50), teto(tetoMin, pb.tetoMin, 240), cmd, agora, agora,
+    // No Actions, o tempo é o limite do job (máximo 6 h no GitHub).
+    teto(tetoUsd, pb.tetoUsd, 50), teto(tetoMin, pb.tetoMin, nuvem ? 360 : 240), cmd, nuvem ? 'nuvem' : 'local', nuvem ? projeto.github : null, agora, agora,
   );
   const ins = db.prepare('INSERT INTO mission_steps (id, mission_id, ordem, papel, titulo, pede, perfil, diferente_de) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-  pb.passos.forEach((p, i) => ins.run(newId('stp'), id, i, p.papel, p.titulo, p.pede, p.perfil, JSON.stringify(p.diferenteDe || [])));
+  (nuvem ? [PASSO_NUVEM as Passo] : pb.passos).forEach((p, i) => ins.run(newId('stp'), id, i, p.papel, p.titulo, p.pede, p.perfil, JSON.stringify(p.diferenteDe || [])));
   return missao(id);
 }
 
@@ -480,8 +488,18 @@ export function aprovarMissao(id: string) {
   const m = linhaMissao(id);
   if (!m) throw new Error('missão não encontrada');
   if (m.status !== 'proposta') throw new Error(`a missão está ${m.status}, não dá pra aprovar`);
+  if (m.onde === 'nuvem') return paraANuvem(id);
   mudar(id, { status: 'fila' });
   processarFila();
+  return missao(id);
+}
+
+/** Dispara no GitHub Actions; erro de disparo vira "falhou" com o motivo. */
+function paraANuvem(id: string) {
+  mudar(id, { status: 'nuvem', erro: null, finished_at: null });
+  import('./nuvem.js')
+    .then((n) => n.dispararMissao(id))
+    .catch((err) => mudar(id, { status: 'falhou', erro: String(err?.message || err), finished_at: nowIso() }));
   return missao(id);
 }
 
@@ -492,6 +510,7 @@ export function cancelarMissao(id: string) {
   if (!m) throw new Error('missão não encontrada');
   if (['pronta', 'cancelada'].includes(m.status)) return missao(id);
   controles.get(id)?.abort();
+  if (m.onde === 'nuvem') import('./nuvem.js').then((n) => n.cancelarNaNuvem(m)).catch(() => null);
   mudar(id, { status: 'cancelada', finished_at: nowIso() });
   db.prepare("UPDATE mission_steps SET status = 'pulado' WHERE mission_id = ? AND status IN ('pendente', 'rodando')").run(id);
   return missao(id);
@@ -503,6 +522,8 @@ export function retomarMissao(id: string) {
   if (!m) throw new Error('missão não encontrada');
   if (!['interrompida', 'falhou'].includes(m.status)) throw new Error(`a missão está ${m.status}, não dá pra retomar`);
   db.prepare("UPDATE mission_steps SET status = 'pendente', aviso = NULL WHERE mission_id = ? AND status IN ('rodando', 'erro')").run(id);
+  // Na nuvem, roda de novo continuando da branch que já foi enviada.
+  if (m.onde === 'nuvem') return paraANuvem(id);
   mudar(id, { status: 'fila', erro: null, finished_at: null });
   processarFila();
   return missao(id);
@@ -773,7 +794,7 @@ async function rodarMissao(id: string) {
 export function resumoMissao(m: any) {
   const custo = `US$ ${Number(m.custo || 0).toFixed(2)}`;
   const estados = {
-    proposta: 'esperando tua aprovação', fila: 'na fila', rodando: 'rodando', pronta: 'pronta',
+    proposta: 'esperando tua aprovação', fila: 'na fila', rodando: 'rodando', nuvem: 'rodando no GitHub Actions', pronta: 'pronta',
     falhou: `parou: ${m.erro || 'erro'}`, cancelada: 'cancelada', interrompida: 'interrompida (dá pra retomar)',
   };
   return `${playbook(m.tipo)?.nome || m.tipo} "${m.titulo}": ${estados[m.status] || m.status} · ${custo}`;

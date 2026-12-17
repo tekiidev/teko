@@ -309,6 +309,7 @@ const ESTADO_MISSAO = {
   proposta: ['esperando tua aprovação', 'var(--amber)'],
   fila: ['na fila', 'var(--cyan)'],
   rodando: ['rodando', 'var(--accent)'],
+  nuvem: ['no GitHub Actions', 'var(--accent)'],
   pronta: ['pronta', 'var(--green)'],
   falhou: ['parou', 'var(--red)'],
   cancelada: ['cancelada', 'var(--dim)'],
@@ -324,7 +325,7 @@ function chipMissao(status) {
 async function atualizarBadgeMissoes() {
   try {
     const lista = await api('/api/missoes');
-    const pendentes = lista.filter((m) => ['proposta', 'fila', 'rodando', 'interrompida'].includes(m.status)).length;
+    const pendentes = lista.filter((m) => ['proposta', 'fila', 'rodando', 'nuvem', 'interrompida'].includes(m.status)).length;
     $('#badge-missoes').textContent = pendentes;
     return lista;
   } catch {
@@ -353,6 +354,10 @@ async function mountMissoes() {
           <p class="muted small" id="m-desc" style="margin:8px 0 0"></p>
           <label class="field" style="margin-top:10px"><span>Objetivo</span><textarea id="m-objetivo" rows="4" placeholder="O que a missão tem que entregar, com todo o contexto"></textarea></label>
           <label class="field" style="margin-top:10px"><span>Pronto quando (opcional)</span><input id="m-pronto" placeholder="Ex.: testes passando e README atualizado"></label>
+          <div class="hidden" id="m-nuvem-campo" style="margin-top:10px">
+            <label class="row" style="gap:8px"><input type="checkbox" id="m-nuvem"> <span>Rodar no GitHub Actions (o computador pode desligar; sai um PR em rascunho)</span></label>
+            <div class="small" id="m-nuvem-estado" style="margin-top:6px"></div>
+          </div>
           <label class="field hidden" style="margin-top:10px" id="m-comando-campo"><span>Comando que o juiz roda no worktree (vazio = só revisão)</span><input id="m-comando" class="mono" placeholder="npm ci && npm test"></label>
           <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:10px">
             <label class="field"><span>Teto de custo (US$)</span><input id="m-usd" type="number" min="0.1" step="0.1"></label>
@@ -371,9 +376,53 @@ async function mountMissoes() {
     </div>`;
 
   const tipoAtual = () => tipos.find((t) => t.tipo === $('#m-tipo').value);
-  // Time: sugere o comando de teste do projeto (dá pra trocar ou apagar).
+  // GitHub Actions: mostra o que falta no repositório e deixa resolver com um clique (cada um pergunta antes).
+  const nuvemMarcada = () => $('#m-tipo').value === 'codigo' && $('#m-nuvem').checked;
+  const mostrarNuvem = async () => {
+    const alvo = $('#m-nuvem-estado');
+    alvo.innerHTML = '';
+    if (!nuvemMarcada()) return;
+    const pid = $('#m-projeto').value;
+    if (!pid) { alvo.textContent = 'Escolha um projeto ligado a um repositório do GitHub.'; return; }
+    alvo.innerHTML = '<span class="muted">Conferindo o repositório…</span>';
+    try {
+      const e = await api(`/api/missoes/nuvem?projectId=${encodeURIComponent(pid)}`);
+      if (!e.repo) { alvo.textContent = 'Esse projeto não tem repositório do GitHub (dá pra ligar em Projetos).'; return; }
+      const botoes = [
+        !e.instalado || !e.atualizado ? `<button class="btn sm" data-nuvem="instalar">${e.instalado ? 'Atualizar' : 'Instalar'} no ${esc(e.repo)} (abre PR)</button>` : '',
+        e.chaveClaude === false ? '<button class="btn sm" data-nuvem="segredo" data-nome="ANTHROPIC_API_KEY">Copiar minha chave Anthropic pros secrets</button>' : '',
+        e.revisao === false ? '<button class="btn sm" data-nuvem="segredo" data-nome="OPENAI_API_KEY">Copiar minha chave OpenAI pros secrets (revisão)</button>' : '',
+      ].join(' ');
+      alvo.innerHTML = e.pronto
+        ? `<span style="color:var(--green)">${esc(e.repo)} pronto.</span>${e.revisao === false ? ' <span class="muted">Sem OPENAI_API_KEY: roda sem revisão de outra empresa.</span>' : ''} ${botoes}`
+        : `<span style="color:var(--amber)">Falta: ${esc(e.falta.join('; '))}.</span> ${botoes}`;
+    } catch (err) {
+      alvo.textContent = `Não consegui conferir: ${err.message}`;
+    }
+  };
+  $('#m-nuvem-estado').onclick = async (ev) => {
+    const b = ev.target.closest('[data-nuvem]');
+    if (!b) return;
+    const projectId = $('#m-projeto').value;
+    const pergunta = b.dataset.nuvem === 'instalar'
+      ? 'Abrir um PR no repositório com o workflow e o script das missões? Nada é mergeado: você faz o merge.'
+      : `Copiar a chave do Teko pro secret ${b.dataset.nome} do repositório? Fica guardada só nos secrets do GitHub.`;
+    if (!confirm(pergunta)) return;
+    try {
+      const r = await api(`/api/missoes/nuvem/${b.dataset.nuvem}`, { method: 'POST', body: { projectId, nome: b.dataset.nome } });
+      toast(r.pr ? `PR aberto: ${r.pr}` : 'Secret configurado.');
+      if (r.pr) window.open(r.pr, '_blank');
+      mostrarNuvem();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+  $('#m-nuvem').onchange = () => { sugerirComando(); mostrarNuvem(); };
+
+  // Time e nuvem: sugere o comando de teste do projeto (dá pra trocar ou apagar).
   const sugerirComando = async () => {
-    const time = $('#m-tipo').value === 'time';
+    $('#m-nuvem-campo').classList.toggle('hidden', $('#m-tipo').value !== 'codigo');
+    const time = $('#m-tipo').value === 'time' || nuvemMarcada();
     $('#m-comando-campo').classList.toggle('hidden', !time);
     if (!time) return;
     const pid = $('#m-projeto').value;
@@ -389,8 +438,8 @@ async function mountMissoes() {
     $('#m-min').placeholder = String(t.tetoMin);
     sugerirComando();
   };
-  $('#m-tipo').onchange = mostrarTipo;
-  $('#m-projeto').onchange = sugerirComando;
+  $('#m-tipo').onchange = () => { mostrarTipo(); mostrarNuvem(); };
+  $('#m-projeto').onchange = () => { sugerirComando(); mostrarNuvem(); };
   if (state.projectId) $('#m-projeto').value = state.projectId;
   mostrarTipo();
   $('#nova-missao').onclick = () => $('#missao-form').classList.toggle('hidden');
@@ -404,7 +453,8 @@ async function mountMissoes() {
           tipo: $('#m-tipo').value, objetivo, pronto: $('#m-pronto').value,
           projectId: $('#m-projeto').value || null,
           tetoUsd: Number($('#m-usd').value) || null, tetoMin: Number($('#m-min').value) || null,
-          ...($('#m-tipo').value === 'time' ? { comando: $('#m-comando').value.trim() || null } : {}),
+          ...($('#m-tipo').value === 'time' || nuvemMarcada() ? { comando: $('#m-comando').value.trim() || null } : {}),
+          nuvem: nuvemMarcada(),
         },
       });
       $('#m-objetivo').value = '';
@@ -493,12 +543,14 @@ function cartaoMissao(m, d) {
   const botoes = [
     m.status === 'proposta' ? `<button class="btn primary sm" data-acao="aprovar" data-id="${esc(m.id)}">Aprovar e começar</button>` : '',
     ['interrompida', 'falhou'].includes(m.status) ? `<button class="btn sm" data-acao="retomar" data-id="${esc(m.id)}">Retomar</button>` : '',
-    ['proposta', 'fila', 'rodando', 'interrompida', 'falhou'].includes(m.status) ? `<button class="btn sm" data-acao="cancelar" data-id="${esc(m.id)}">Cancelar</button>` : '',
+    ['proposta', 'fila', 'rodando', 'nuvem', 'interrompida', 'falhou'].includes(m.status) ? `<button class="btn sm" data-acao="cancelar" data-id="${esc(m.id)}">Cancelar</button>` : '',
   ].join('');
   const corpo = d ? `
     <div class="card-body">
       <p class="small" style="margin:0 0 10px;white-space:pre-wrap">${esc(d.objetivo)}${d.pronto ? `\n<span class="muted">Pronto quando: ${esc(d.pronto)}</span>` : ''}</p>
       ${d.tipo === 'time' ? `<p class="small" style="margin:0 0 10px">${d.comando ? `O juiz roda no worktree: <code>${esc(d.comando)}</code>` : 'Sem comando de teste: o juiz só junta e revisa.'}</p>` : ''}
+      ${d.onde === 'nuvem' ? `<p class="small" style="margin:0 0 10px">No GitHub Actions de <span class="mono">${esc(d.repo)}</span>${d.comando ? `, testes: <code>${esc(d.comando)}</code>` : ', sem comando de teste'}.
+        ${d.run_url ? `<a href="${esc(d.run_url)}" target="_blank" rel="noopener">Ver o run</a>` : ''} ${d.pr_url ? `· <a href="${esc(d.pr_url)}" target="_blank" rel="noopener">PR em rascunho</a>` : ''}</p>` : ''}
       ${d.passos.map((p) => `
         <details data-k="${esc(p.id)}" style="margin:6px 0">
           <summary class="small"><span class="mono">${ESTADO_PASSO[p.status] || '?'}</span> ${p.ordem + 1}. <b>${esc(p.titulo)}</b>
