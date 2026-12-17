@@ -380,6 +380,7 @@ Pra tarefa maior que uma resposta, o Teko monta uma **missão**: objetivo, tipo,
 | Tipo | Passos |
 | --- | --- |
 | Código | plano → Claude Code implementa, outra empresa revisa e ele corrige |
+| Código em time | plano e divisão → até 3 agentes ao mesmo tempo, cada um na sua branch → juiz junta, testa e revisa |
 | Negócios | análise → advogado do diabo → versão final com próximos passos |
 | Brainstorm | ideias A → ideias B (outra empresa) → crítica cruzada → top 5 |
 | Hackathon | ideias e escolha → jurado → plano do MVP e pitch |
@@ -392,7 +393,8 @@ Pra tarefa maior que uma resposta, o Teko monta uma **missão**: objetivo, tipo,
 - **Fila que sobrevive a reinício:** se o Teko fechar no meio, a missão volta como "interrompida" e retomar não refaz os passos prontos.
 - **Sem outra empresa com chave:** o passo roda mesmo assim e avisa que a crítica veio da mesma empresa.
 - No painel, a aba **Missões** mostra a fila, cada passo com modelo, custo, tempo e saída, e o relatório final.
-- Por enquanto uma missão por vez, passos em sequência. Time em paralelo, rodar com o computador desligado e placar das IAs estão nas issues #177, #178 e #179.
+- **Código em time:** o planejador divide em tarefas sem arquivo em comum (as que dividem arquivo viram uma só; máximo `TEKO_TIME_MAX`, padrão 3). Cada agente trabalha ao mesmo tempo no próprio worktree e branch (`teko/missao-<id>-a<n>`). O **juiz** junta tudo na branch da missão, roda o comando de teste (detectado pelo projeto, mostrado e editável antes de aprovar), pede **uma** correção se falhar e manda o resultado pra revisão de outra empresa. Só aprova com testes passando e sem problema grave; conflito entre agentes para a missão e deixa as branches pra você olhar.
+- Uma missão por vez. Rodar com o computador desligado e placar das IAs estão nas issues #178 e #179.
 
 ## GitHub no contexto dos projetos
 
@@ -447,6 +449,7 @@ Pela API: `GET /api/skills`, `GET /api/skills/importable`, `POST /api/skills/imp
 | POST | `/api/github/importar` | repo vira projeto (`{ repo }`) |
 | GET | `/api/projects/:id/github` | foto do repo do projeto (`?novo=1` atualiza) |
 | GET | `/api/missoes/tipos` | tipos de missão e seus passos |
+| GET | `/api/missoes/comando?projectId=` | comando de teste que o juiz do time rodaria |
 | GET/POST | `/api/missoes` | listar e criar missão (nasce em "proposta") |
 | GET | `/api/missoes/:id` | missão com passos e relatório |
 | POST | `/api/missoes/:id/aprovar\|cancelar\|retomar` | controlar a missão |

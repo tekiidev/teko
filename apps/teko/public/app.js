@@ -353,6 +353,7 @@ async function mountMissoes() {
           <p class="muted small" id="m-desc" style="margin:8px 0 0"></p>
           <label class="field" style="margin-top:10px"><span>Objetivo</span><textarea id="m-objetivo" rows="4" placeholder="O que a missão tem que entregar, com todo o contexto"></textarea></label>
           <label class="field" style="margin-top:10px"><span>Pronto quando (opcional)</span><input id="m-pronto" placeholder="Ex.: testes passando e README atualizado"></label>
+          <label class="field hidden" style="margin-top:10px" id="m-comando-campo"><span>Comando que o juiz roda no worktree (vazio = só revisão)</span><input id="m-comando" class="mono" placeholder="npm ci && npm test"></label>
           <div class="grid" style="grid-template-columns:1fr 1fr;margin-top:10px">
             <label class="field"><span>Teto de custo (US$)</span><input id="m-usd" type="number" min="0.1" step="0.1"></label>
             <label class="field"><span>Teto de tempo (min)</span><input id="m-min" type="number" min="1" step="1"></label>
@@ -365,13 +366,26 @@ async function mountMissoes() {
     </div>`;
 
   const tipoAtual = () => tipos.find((t) => t.tipo === $('#m-tipo').value);
+  // Time: sugere o comando de teste do projeto (dá pra trocar ou apagar).
+  const sugerirComando = async () => {
+    const time = $('#m-tipo').value === 'time';
+    $('#m-comando-campo').classList.toggle('hidden', !time);
+    if (!time) return;
+    const pid = $('#m-projeto').value;
+    try {
+      const r = pid ? await api(`/api/missoes/comando?projectId=${encodeURIComponent(pid)}`) : { comando: null };
+      $('#m-comando').value = r.comando || '';
+    } catch { /* sem sugestão */ }
+  };
   const mostrarTipo = () => {
     const t = tipoAtual();
     $('#m-desc').textContent = `${t.descricao} Passos: ${t.passos.join(' → ')}.`;
     $('#m-usd').placeholder = String(t.tetoUsd);
     $('#m-min').placeholder = String(t.tetoMin);
+    sugerirComando();
   };
   $('#m-tipo').onchange = mostrarTipo;
+  $('#m-projeto').onchange = sugerirComando;
   if (state.projectId) $('#m-projeto').value = state.projectId;
   mostrarTipo();
   $('#nova-missao').onclick = () => $('#missao-form').classList.toggle('hidden');
@@ -385,6 +399,7 @@ async function mountMissoes() {
           tipo: $('#m-tipo').value, objetivo, pronto: $('#m-pronto').value,
           projectId: $('#m-projeto').value || null,
           tetoUsd: Number($('#m-usd').value) || null, tetoMin: Number($('#m-min').value) || null,
+          ...($('#m-tipo').value === 'time' ? { comando: $('#m-comando').value.trim() || null } : {}),
         },
       });
       $('#m-objetivo').value = '';
@@ -450,10 +465,12 @@ function cartaoMissao(m, d) {
   const corpo = d ? `
     <div class="card-body">
       <p class="small" style="margin:0 0 10px;white-space:pre-wrap">${esc(d.objetivo)}${d.pronto ? `\n<span class="muted">Pronto quando: ${esc(d.pronto)}</span>` : ''}</p>
+      ${d.tipo === 'time' ? `<p class="small" style="margin:0 0 10px">${d.comando ? `O juiz roda no worktree: <code>${esc(d.comando)}</code>` : 'Sem comando de teste: o juiz só junta e revisa.'}</p>` : ''}
       ${d.passos.map((p) => `
         <details data-k="${esc(p.id)}" style="margin:6px 0">
           <summary class="small"><span class="mono">${ESTADO_PASSO[p.status] || '?'}</span> ${p.ordem + 1}. <b>${esc(p.titulo)}</b>
-            <span class="muted">${p.label ? `· ${esc(p.label)}` : ''}${p.ms ? ` · ${Math.round(p.ms / 1000)}s` : ''}${p.custo ? ` · ${fmtCost(p.custo)}` : ''}</span>
+            ${p.grupo != null ? '<span class="chip" title="roda ao mesmo tempo que os outros agentes">em paralelo</span>' : ''}
+            <span class="muted">${p.label ? `· ${esc(p.label)}` : ''}${p.ms ? ` · ${Math.round(p.ms / 1000)}s` : ''}${p.custo ? ` · ${fmtCost(p.custo)}` : ''}${p.branch ? ` · <span class="mono">${esc(p.branch)}</span>` : ''}</span>
             ${p.aviso ? `<span style="color:var(--amber)"> · ${esc(p.aviso)}</span>` : ''}</summary>
           ${p.saida ? `<div class="msg small" style="margin-top:6px">${md(p.saida)}</div>` : ''}
         </details>`).join('')}
